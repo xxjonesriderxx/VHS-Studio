@@ -1,178 +1,44 @@
 # VHS Studio
 
-**Restore digitised VHS family recordings with a simple Windows interface.**
+Restore and organise digitised VHS family recordings on Windows. VHS Studio works with video files you’ve already captured. You can remove interlacing, preview restoration settings, find dates displayed by the camera, and save family notes alongside each recording. The app is available in English and German.
 
-Correct interlacing, enhance details and find on-screen dates to make old family
-recordings easier to watch and organise. The app speaks **English and German**.
+![VHS Studio on Windows, showing restoration settings and the recording queue](assets/screenshots/vhs-studio.png)
 
-![VHS Studio on Windows: restoration workflow, recording queue and cassette progress indicator](assets/screenshots/vhs-studio.png)
-
-
-> I'm a software engineer, but my free time is limited. I'm building VHS Studio
-> with AI coding agents — essentially vibe-coding — to turn a personal restoration
-> workflow into a tool others can use.
->
-> This is an early release. Test on copies of your footage and inspect the results.
-> Contributions, careful reviews and reproducible bug reports are welcome.
+VHS Studio is an early release. Try it on copies of your recordings and check the results before processing your collection.
 
 ## Download
 
-Get the latest files from [Releases](https://github.com/xxjonesriderxx/VHS-Studio/releases/latest):
+VHS Studio runs on **Windows 10 or 11 (64-bit)**. Choose the portable ZIP if you want the launcher and its documentation in one folder. Extract it and run the EXE. If you prefer a single download, run the standalone EXE directly. [Download the latest release](https://github.com/xxjonesriderxx/VHS-Studio/releases/latest).
 
-| Download | Choose this when… |
-| --- | --- |
-| **Portable ZIP** | You want the launcher with its documentation. Extract the folder and run the EXE. Internet is needed on first use. |
-| **Standalone EXE** | You prefer one file. Python and required components download directly from their original providers on first use. |
-
-This release distributes the project's own launcher and app sources. It obtains
-a pinned Python runtime from Astral's Python Build Standalone project, original
-Python wheels from PyPI, and video components from their upstream providers.
-Downloads are checked against pinned SHA-256 hashes and stay in your user folder.
-No administrator rights or system-wide installation are required. Components
-already downloaded can be reused offline. A prefilled, fully offline bundle is
-not included in this release. The app checks for updates at startup and waits for
-running tasks before applying them.
-
-## What you can do
-
-- **Correct interlacing:** QTGMC for quality, or BWDIF for faster processing.
-- **Try a short excerpt:** compare the original and selected restoration in a
-  synchronized, moving side-by-side preview before processing a whole tape.
-  Previews are silent, temporary and deleted when their window closes.
-- **Enhance details:** local OpenProteus 2× upscaling on a suitable Vulkan GPU.
-- **Read date stamps:** adjustable OCR sampling to find different recording days
-  inside one digitised tape. The default reads just the four corners; adjust
-  corner sizes, select the top/bottom bands or choose your own region. Choose the camera's date format;
-  two-digit years require an explicit century rule. Changed profiles scan
-  separately and preserve previous observations.
-- **Check dates yourself:** inspect neighboring frames and a magnified stamp,
-  then confirm, correct, reject or mark a reading uncertain with a rationale.
-  Time groups and filters make long lists easier to review.
-- **Review with AI:** copy a local review prompt; an agent can inspect frames and
-  write back dates, boundaries, uncertainty and its provider/model attribution.
-- **Keep family context:** save a recording's title, approximate date, place and
-  memories separately from camera readings. Add manual time markers and export
-  a plain-text jump list; this does not change the video.
-- **Choose the output:** AV1/10-bit for efficient compression, HEVC/H.265/10-bit
-  (the default), or H.264/8-bit for broader playback compatibility, all with AAC.
-  AV1 can take longer to encode. 10-bit preserves processing precision, not extra
-  captured VHS detail or HDR. Actual device support
-  still varies. Processing choices and source provenance are embedded in the
-  video's metadata. Final output checksums and completion records stay in the
-  administration database.
-- **Run in the background:** two Windows priority policies, optional login startup and Windows
-  notifications for start, completion and errors. The local jobs window includes
-  GUI, API and login runs. Pause after the current video and resume the remaining
-  files as a new job; completed files are kept. The main window discovers live
-  background jobs automatically, including when you open it after a job starts.
-- **See the plan:** inspect intended outputs, archive moves, existing-file
-  conflicts and required components before starting.
-- **Automate locally:** 26 tools through standard MCP or the same JSON command
-  interface, covering processing, previews, live status, date reviews, notes,
-  time markers and saved settings. See [AI-CONTROL.md](docs/AI-CONTROL.md).
-
-**OCR is a clue, not a verified date.** Camera clocks can be wrong too. Raw
-readings are preserved separately from AI reviews. The app does not automatically
-cut videos or send footage to an AI provider.
+Both versions need an internet connection on first use and run without administrator rights. Downloaded components can be reused offline. Optional features may need an additional download the first time you use them. The app checks for updates at startup and waits for active jobs to finish before applying them.
 
 ## Getting started
 
-1. Choose your recordings and an output folder.
-2. Enable the restoration steps you want.
-3. Check the files, inspect the processing plan and try a short preview.
-4. Start restoration and review the resulting video. The start controls stay
-   accessible while the main content scrolls on smaller screens.
+1. Select your digitised recordings and choose an output folder.
+2. Choose the restoration steps you want. Start with deinterlacing if you see comb-like lines around movement.
+3. Check the processing plan for output paths and existing-file conflicts. Try a short side-by-side preview to compare the result with the original.
+4. Start processing, then play a finished video from your output folder to check it.
 
-Export preserves source files. Optional family-archive mode moves previous
-versions into archive folders after verification. New archives use English folder
-names; existing German archive folders are recognised and reused. Missing
-structures can be created directly from the interface.
+**Standard export leaves your source files in place.** If you enable the optional family archive mode, check the planned moves before starting. That mode can move previous versions into archive folders after verification.
 
-Settings are remembered locally. Login startup is off until you enable it and
-uses a separate saved profile. Windows may suppress notifications under Do Not
-Disturb. Choose **In the background** for low CPU/disk priority or **Finish
-quickly** for normal priority. Both may use spare CPU time on all eligible cores.
-The work policy can change while a job runs. It does not cap GPU load or guarantee
-uninterrupted gaming. Verified successes are recorded after each recording;
-language, notification and work-policy changes do not make them pending again.
+## Features and settings
 
-OCR data, reviews and logs live under the destination's
-`_Administration/VHS-Studio` folder, or its existing German `_Verwaltung`
-equivalent. SQLite is the source of truth; JSON and CSV exports are included.
-The Date findings table refreshes automatically. Double-click a row for evidence
-and review history.
+- **Deinterlace and upscale.** Choose QTGMC for quality or BWDIF for faster deinterlacing. QTGMC requires a compatible CPU. Optional OpenProteus upscaling doubles the resolution and requires a Vulkan-compatible graphics driver. Inspect the preview for artifacts before using it on a whole recording.
+- **Choose a video format.** H.265 is the default. Choose H.264 for broader playback compatibility or AV1 for efficient compression if longer processing times are acceptable.
+- **Find and review camera dates.** Choose where to look for the date stamp and set the date format used by your camera. For two-digit years, tell the app how to interpret them, for example whether `98` means `1998`. Date recognition requires Windows OCR and an installed recognition language. Double-click a result to inspect nearby frames and confirm or correct the reading. A correctly recognised date can still be wrong if the camera clock was wrong.
+- **Save family notes and mark moments.** Add a title, approximate date, place or memory separately from the camera readings. Export time markers as a plain-text list for the selected recording. Notes and markers stay with that recording and leave the video itself untouched.
+- **Process recordings in the background.** Choose **In the background** for lower processing priority or **Finish quickly** for normal priority. You can pause after the current video and resume the remaining recordings later. Windows notifications and automatic startup at login are optional.
 
-**Recording notes** holds your own title, approximate date, place and memories
-for a selected video. These are separate from recognised camera dates. Manual
-time markers remember moments without cutting the footage. First-use hints
-explain the optional features; turn them off or replay the introduction under
-**How it works → Introduction and guidance**.
+Settings are saved locally. Date findings, reviews and CSV exports are stored in `_Administration/VHS-Studio` under the output folder, or under `_Verwaltung/VHS-Studio` if you already use that archive layout.
 
-Manual reviews preserve the raw OCR text and its full review history. Frame
-navigation shows requested positions in seconds; it does not certify an exact
-frame boundary. Family cards live in the separate `VHS-Library.sqlite3` beside
-the OCR database. Cards and markers identify one exact source file by path,
-size and modification time. During the app's verified archive moves, existing
-cards and markers follow the same physical file to its archive location.
-They are not inherited by newly rendered versions or arbitrary external moves.
-Conflicting metadata is preserved and reported in the run log. Text jump lists
-apply to that exact video timeline.
+## Help and documentation
 
-The jobs window can create a small support summary after showing its exact
-contents. It contains outcome counts, program version and run origin; it excludes
-footage, images, filenames, personal paths, family notes and raw error messages.
-Nothing is uploaded automatically.
-
-## Requirements
-
-Windows 10/11 x64 is the current target. QTGMC requires supported CPU features;
-OpenProteus needs a compatible Vulkan graphics driver. Date OCR uses Windows OCR
-and an available recognition language. Other systems are not yet validated.
-
-## Development
-
-Application code lives in `src/vhs_studio/`, tests in `tests/`, build and local
-integration tools in `tools/`, and technical documentation in `docs/`. The small
-root `app.py` remains the source/portable compatibility entry point.
-
-```text
-src/vhs_studio/    Application package, grouped by responsibility
-tests/            Unit and local integration tests
-tools/            Build, packaging and development checks
-docs/             Development, automation and third-party guides
-assets/           Application icon and screenshots
-```
-
-See [Development and repository layout](docs/DEVELOPMENT.md) for setup, package
-entry points, the test suite and the source-only Windows build. Processing
-behaviour and the GUI are shared by the source, portable and frozen editions.
-
-```powershell
-$env:PYTHONPATH = (Resolve-Path src).Path
-$env:VHS_STUDIO_OFFLINE = '1'
-python -m unittest discover -s tests -t .
-python -m tools.build_bootstrap
-```
-
-Builds contain an explicit allowlist of first-party sources and metadata.
-Personal footage, databases, local preferences and runtime caches are excluded.
+- You can create a support summary from the jobs window and preview its contents before sharing. The summary omits footage, filenames, personal paths and family notes. Reproducible bug reports and contributions are welcome.
+- VHS Studio does not upload footage automatically. You can optionally use a separately configured agent to review frames or automate the app locally. [Local automation and AI review](docs/AI-CONTROL.md)
+- [Development setup, tests and builds](docs/DEVELOPMENT.md)
 
 ## License and credits
 
-Original app code: **MIT** — see [LICENSE](LICENSE). Third-party tools, libraries
-and model weights retain their own licenses; their redistribution and source-code
-requirements still apply. See [THIRD-PARTY-NOTICES.md](docs/THIRD-PARTY-NOTICES.md).
+VHS Studio’s own code is MIT-licensed. Third-party components retain their own licenses. **OpenProteus by SiroSky is licensed under CC BY-NC 4.0, which restricts it to noncommercial use.** [MIT license](LICENSE) · [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
 
-**OpenProteus by SiroSky uses CC BY-NC 4.0, including a noncommercial restriction.**
-It does not share the application's MIT license. The NCNN conversion comes from
-REAL Video Enhancer's model releases; no endorsement is implied.
-
-Thanks to [FFmpeg](https://ffmpeg.org/),
-[VapourSynth](https://github.com/vapoursynth/vapoursynth),
-[vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack),
-[CustomTkinter](https://github.com/TomSchimansky/CustomTkinter),
-[OpenProteus](https://github.com/Sirosky/Upscale-Hub/releases/tag/OpenProteus) and
-[upscale-ncnn-py](https://pypi.org/project/upscale-ncnn-py/).
-
-Provided without warranty. Restoration cannot recover detail that was never
-captured, and AI enhancement can introduce errors.
+Thanks to FFmpeg, VapourSynth, vs-jetpack, CustomTkinter, OpenProteus and upscale-ncnn-py.
