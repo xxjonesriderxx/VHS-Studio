@@ -13,7 +13,7 @@ from PIL import Image
 from preview import PreviewSession, preview_options, sample_window, fit_frame_size
 from ui_lifecycle import cancel_widget_timers
 
-BG, PANEL, TEXT, MUTED, ACCENT = '#111820', '#19242e', '#ecf2f5', '#9eafbc', '#69d8bd'
+from ui_theme import BG, PANEL, TEXT, MUTED, ACCENT
 
 
 def read_frame(stream, size):

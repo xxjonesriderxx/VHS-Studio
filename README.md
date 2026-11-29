@@ -135,7 +135,7 @@ Please keep personal files and paths out of public issue reports.
 Run the source and security checks before building:
 
 ```powershell
-python -m unittest test_repository test_security test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
+python -m unittest test_repository test_security test_i18n test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
 python test_updates.py
 ```
 

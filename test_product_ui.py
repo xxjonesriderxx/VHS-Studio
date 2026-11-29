@@ -172,6 +172,13 @@ class ProductUiTests(unittest.TestCase):
              patch.object(app.Studio, 'start_update_check'), patch.object(app.Studio, 'focus_force'):
             studio = app.Studio()
             try:
+                studio.update()
+                area = (app.ctypes.c_long * 4)()
+                self.assertTrue(app.ctypes.windll.user32.SystemParametersInfoW(0x30, 0, area, 0))
+                self.assertEqual(studio.winfo_width(), min(1200, area[2]-area[0]-32))
+                self.assertEqual(studio.winfo_height(), min(800, area[3]-area[1]-32))
+                self.assertGreaterEqual(studio.winfo_rooty(), area[1])
+                self.assertLessEqual(studio.winfo_rooty()+studio.winfo_height(), area[3])
                 studio.geometry('980x620+100+60')
                 studio.deiconify()
                 studio.update()
@@ -183,6 +190,7 @@ class ProductUiTests(unittest.TestCase):
                     self.assertGreaterEqual(widget.winfo_rootx(), left, name)
                     self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), left+980, name)
                 footer_y = studio.start_button.winfo_rooty()
+                results_y = studio.tabs.winfo_rooty()
                 for name in ('start_button', 'scan_button', 'pause_button', 'stop_button', 'status', 'detail'):
                     widget = getattr(studio, name)
                     self.assertGreaterEqual(widget.winfo_rooty(), top, name)
@@ -192,6 +200,7 @@ class ProductUiTests(unittest.TestCase):
                 canvas.yview_moveto(1)
                 studio.update()
                 self.assertEqual(studio.start_button.winfo_rooty(), footer_y)
+                self.assertEqual(studio.tabs.winfo_rooty(), results_y)
                 self.assertAlmostEqual(canvas.yview()[1], 1)
                 # A keyboard focus jump into an offscreen entry reveals that entry.
                 studio.ensure_focus_visible(SimpleNamespace(widget=studio.source))
@@ -201,6 +210,31 @@ class ProductUiTests(unittest.TestCase):
                 studio.source.focus_set()
                 studio.update()
                 self.assertIsNotNone(studio.focus_get())
+                for language in ('de', 'en'):
+                    if studio.language != language:
+                        studio.switch_language()
+                    for tab in ('Dateien', 'Protokoll', 'Datumsfunde', 'Aufnahme-Notizen'):
+                        studio.tabs.set(studio.t(tab))
+                        studio.update()
+                        active=studio.tabs.tab(studio.t(tab))
+                        self.assertGreaterEqual(studio.tabs._segmented_button.winfo_rooty(),studio.tabs.winfo_rooty())
+                        self.assertTrue(active.winfo_ismapped())
+                        self.assertEqual(sum(frame.winfo_ismapped() for frame in studio.tabs._tab_dict.values()),1)
+                        bounds=(active.winfo_rootx(),active.winfo_rooty(),active.winfo_width(),active.winfo_height())
+                        if tab=='Dateien':
+                            page_bounds=bounds
+                        else:
+                            self.assertEqual(bounds,page_bounds)
+                        widgets = [studio.tabs]
+                        if tab == 'Datumsfunde':
+                            widgets += [studio.review_workspace.filter, studio.review_workspace.open_button]
+                        elif tab == 'Aufnahme-Notizen':
+                            widgets += [studio.tape_card.menu, studio.tape_card.marker_add, studio.tape_card.marker_title]
+                        for widget in widgets:
+                            if widget.winfo_ismapped():
+                                self.assertGreaterEqual(widget.winfo_rootx(), left)
+                                self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), left+980, (language,tab,str(widget)))
+                        self.assertLessEqual(studio.tabs.winfo_rooty()+studio.tabs.winfo_height(), footer_y)
             finally:
                 dispose(studio)
 
@@ -224,10 +258,15 @@ class ProductUiTests(unittest.TestCase):
                 self.assertEqual(studio.preview_button.cget('state'), 'disabled')
                 self.assertEqual(studio.plan_button.cget('state'), 'disabled')
                 studio.output_profile.set(studio.t('H.264 · kompatibel'))
+                studio.rate.set(1)
+                studio.plan = [{'path': 'unchanged.mkv'}]
                 studio.switch_language()
                 self.assertEqual(studio.language, 'en')
+                self.assertEqual(studio.rate_label.cget('text'), 'Scan frequency · 0.5 fps')
                 self.assertEqual(studio.settings_snapshot()['output_profile'], 'compatible')
                 studio.switch_language()
+                self.assertEqual(studio.rate_label.cget('text'), 'Scan-Raster · 0,5 Bild/s')
+                self.assertEqual(studio.plan, [{'path': 'unchanged.mkv'}])
                 self.assertEqual(studio.settings_snapshot()['output_profile'], 'compatible')
                 self.assertEqual(studio.tabs._name_list, ['Dateien', 'Protokoll', 'Datumsfunde', 'Aufnahme-Notizen'])
                 studio.handle_event(dict(event='registered', job_id='isolated-test-job'))

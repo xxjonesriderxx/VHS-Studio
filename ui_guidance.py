@@ -1,4 +1,5 @@
 """Optional, local first-use explanations; no media access or external service."""
+from ui_theme import BG, PANEL, TEXT, MUTED, ACCENT
 
 CONTENT = {
  'welcome': (
@@ -56,18 +57,18 @@ class Guidance:
         de=self.owner.language=='de';index=0 if de else 1
         title,text=CONTENT[key]
         width=max(300,min(530,host.winfo_width()-50))
-        card=ctk.CTkFrame(host,width=width,fg_color='#20343a',border_width=2,border_color='#69d8bd',corner_radius=12)
+        card=ctk.CTkFrame(host,width=width,fg_color=PANEL,border_width=1,border_color=MUTED,corner_radius=12)
         self.active=card
         self.active_key,self.active_host=key,host
         card.place(relx=.5,rely=.5,anchor='center');card.lift()
         previous_focus=host.focus_get()
-        ctk.CTkLabel(card,text=title[index],font=('Inter',19,'bold'),text_color='#ecf2f5',
+        ctk.CTkLabel(card,text=title[index],font=('Inter',20),text_color=TEXT,
             wraplength=width-40,justify='left').pack(fill='x',padx=20,pady=(18,10))
-        ctk.CTkLabel(card,text=text[index],font=('Inter',13),text_color='#ecf2f5',
+        ctk.CTkLabel(card,text=text[index],font=('Inter',13),text_color=TEXT,
             wraplength=width-40,justify='left').pack(fill='x',padx=20,pady=(0,12))
         ctk.CTkLabel(card,text=('Abschaltbar unter »So funktioniert’s« → Einführung.' if de else
             'Turn these off under “How it works” → Introduction.'),wraplength=width-40,
-            font=('Inter',11),text_color='#b7c8ce').pack(fill='x',padx=20,pady=(0,12))
+            font=('Inter',11),text_color=MUTED).pack(fill='x',padx=20,pady=(0,12))
         def dismiss():
             self.seen.add(key)
             self.active=None
@@ -79,7 +80,7 @@ class Guidance:
             if event.widget is card and self.active is card:self.active=None
         card.bind('<Destroy>',destroyed,add='+')
         button=ctk.CTkButton(card,text='Verstanden' if de else 'Got it',command=dismiss,
-            fg_color='#69d8bd',text_color='#111820')
+            fg_color=ACCENT,text_color=BG)
         button.pack(anchor='e',padx=20,pady=(0,18))
         button._canvas.configure(takefocus=1)
         for binding in ('<Escape>','<Return>','<space>'):

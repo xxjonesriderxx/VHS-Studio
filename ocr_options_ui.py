@@ -10,6 +10,7 @@ import customtkinter as ctk
 from ocr_options import crop_rects, normalize, parsed_dates, profile_id
 import review_frames
 from ui_lifecycle import cancel_widget_timers
+from ui_controls import SettingsSlider
 
 
 def open_options(parent, profile=None, language='de', on_apply=None, video=None):
@@ -77,7 +78,7 @@ class OCROptions(ctk.CTkToplevel):
         corner_size = self.profile.get('corners', dict(w=.4, h=.28))
         for row, (key, de, en) in enumerate([('w', 'Breite jeder Ecke', 'Width of each corner'), ('h', 'Höhe jeder Ecke', 'Height of each corner')]):
             self.label(self.corner_controls, row, de, en)
-            slider = ctk.CTkSlider(self.corner_controls, from_=1, to=50, number_of_steps=49, command=self.corner_changed)
+            slider = SettingsSlider(self.corner_controls, from_=1, to=50, number_of_steps=49, command=self.corner_changed)
             slider.set(corner_size[key] * 100)
             slider.grid(row=row, column=1, sticky='ew', padx=8, pady=4)
             percent = ctk.CTkLabel(self.corner_controls, text='', width=60)
@@ -91,7 +92,7 @@ class OCROptions(ctk.CTkToplevel):
         for row, (key, de, en) in enumerate([('x', 'Links', 'Left'), ('y', 'Oben', 'Top'),
                                             ('w', 'Breite', 'Width'), ('h', 'Höhe', 'Height')]):
             self.label(self.custom_controls, row, de, en)
-            slider = ctk.CTkSlider(self.custom_controls, from_=0 if key in ('x', 'y') else 1, to=100,
+            slider = SettingsSlider(self.custom_controls, from_=0 if key in ('x', 'y') else 1, to=100,
                                    number_of_steps=100 if key in ('x', 'y') else 99,
                                    command=lambda value, name=key: self.slider_changed(name, value))
             slider.set(region[key] * 100)

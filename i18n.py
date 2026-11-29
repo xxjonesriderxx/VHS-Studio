@@ -149,9 +149,7 @@ def translate(language, text):
         return text
     if text in EN:
         return EN[text]
-    keys=[key for key in EN if len(key)>3]
-    pattern=re.compile("|".join(re.escape(key) for key in sorted(keys,key=len,reverse=True)))
-    return pattern.sub(lambda m:EN[m.group()],text)
+    return TRANSLATION_PATTERN.sub(lambda match:EN[match.group()],text)
 
 HELP_DE = """1. Wähle den Ordner mit deinen digitalisierten VHS-Aufnahmen.
 2. Wähle Ausgabeordner oder Familienarchiv und die gewünschten Schritte.
@@ -246,3 +244,22 @@ EN.update({
 'Einführung erneut anzeigen':'Show introduction again',
 'HEVC ist H.265. Die 10-Bit-Ausgabe speichert feinere Helligkeitsabstufungen. H.264 ist auf älteren Geräten oft leichter abspielbar.':'HEVC is H.265. The 10-bit output stores finer brightness gradations. H.264 is often easier to play on older devices.',
 })
+
+EN['Arbeitsplan']='Processing plan'
+EN.update({
+    'Aufnahmen und Ziel':'Recordings and destination',
+    'Aufnahmeordner':'Recordings folder',
+    'Restaurierung wählen':'Choose restoration',
+    'Ausgabe und Ausführung':'Output and processing',
+    'Videoformat':'Video format',
+    'Deine Aufnahmen':'Your recordings',
+    'Prüfen. Vergleichen. Wieder ansehen.':'Check. Compare. Watch again.',
+    'Deine Sammlung beginnt hier':'Your collection starts here',
+    'Links den Aufnahmeordner wählen,\ndann unten »Dateien prüfen« starten.':'Choose your recordings folder on the left,\nthen select “Check files” below.',
+    'Vulkan-Grafikkarte nötig. Modell wird bei Bedarf geladen; nichtkommerzielle Lizenz.':'Requires a Vulkan GPU. Model downloads when needed; noncommercial license.',
+    'Verschiedene Aufnahmetage finden. Die Erkennung liefert Hinweise für spätere Schnitte.':'Find different recording dates. Recognition provides clues for later cuts.',
+    'Aufnahmeordner wählen':'Choose recordings folder',
+    'Ausgabeordner wählen':'Choose destination folder',
+    'Eine Aufnahme bereit.':'One recording ready.',
+})
+TRANSLATION_PATTERN=re.compile('|'.join(re.escape(key) for key in sorted(EN,key=len,reverse=True) if len(key)>3))

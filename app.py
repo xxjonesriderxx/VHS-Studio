@@ -52,35 +52,24 @@ if font.is_file():
     ctypes.windll.gdi32.AddFontResourceExW(str(font), 16, 0)
 import customtkinter as ctk
 from customtkinter.windows.widgets.core_rendering import DrawEngine
-from customtkinter.windows.widgets.theme import ThemeManager
 # Use the library's font-independent renderer. Selection outlines must remain
 # visible when Windows cannot register the optional shapes font.
 DrawEngine.preferred_drawing_method='polygon_shapes'
-ThemeManager.theme['CTkCheckBox'].update(corner_radius=3,border_width=2,
-    border_color='#aabdc9',checkbox_width=20,checkbox_height=20)
-from ui_controls import MethodChoice
+from ui_controls import MethodChoice, WorkspaceTabs, SettingsSidebar, SettingsSlider
 from ui_guidance import Guidance
+from ui_theme import BG, PANEL, EDGE, TEXT, MUTED, ACCENT, SELECTED, install
+install()
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
-from PIL import Image
 import psutil
-import sqlite3
-from contextlib import closing
 from i18n import translate, TOOLTIPS, HELP_EN, HELP_DE, OCR_PURPOSE
 from review import review_prompt
-from ui_icons import icon
+from ui_icons import icon, language_flag
 from ui_lifecycle import protect_window
 import preferences
 import archive_layout
 from app_version import VERSION
 ctk.set_appearance_mode('dark')
-BG = '#111820'
-PANEL = '#19242e'
-EDGE = '#2d3b48'
-TEXT = '#ecf2f5'
-MUTED = '#9eafbc'
-ACCENT = '#69d8bd'
-
 class Tooltip:
 
     def __init__(self, widget, text):
@@ -138,8 +127,12 @@ class Studio(ctk.CTk):
             self.saved_settings = {}
         self.language = self.saved_settings.get('language', 'de')
         self.title(self.t('VHS Studio · Familienaufnahmen aufbereiten'))
-        self.geometry('1120x780')
-        self.minsize(980, 620)
+        area = (ctypes.c_long * 4)()
+        if not ctypes.windll.user32.SystemParametersInfoW(0x30, 0, area, 0):
+            area[:] = (0, 0, self.winfo_screenwidth(), self.winfo_screenheight()-48)
+        width, height = min(1200, area[2]-area[0]-32), min(800, area[3]-area[1]-32)
+        self.geometry(f'{width}x{height}+{area[0]+(area[2]-area[0]-width)//2}+{area[1]+(area[3]-area[1]-height)//2}')
+        self.minsize(min(980, width), min(620, height))
         self.configure(fg_color=BG)
         self.proc = None
         self.plan = []
@@ -179,147 +172,138 @@ class Studio(ctk.CTk):
     def label(self, parent, text, size=14, color=TEXT, weight='normal', **kwargs):
         return ctk.CTkLabel(parent, text=self.t(text), text_color=color, font=ctk.CTkFont(family='Inter', size=size, weight=weight), **kwargs)
 
+    def section(self, number, title, row):
+        heading = ctk.CTkFrame(self.body, fg_color='transparent')
+        heading.grid(row=row, column=0, sticky='ew', padx=16, pady=(20, 16))
+        ctk.CTkLabel(heading, text=number, font=('Consolas', 12), text_color=ACCENT).pack(side='left', padx=(0, 12))
+        self.label(heading, title, 15).pack(side='left')
+        content = ctk.CTkFrame(self.body, fg_color='transparent')
+        content.grid(row=row+1, column=0, sticky='ew', padx=16, pady=(0, 16))
+        return content
+
     def _build(self):
-        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(0, minsize=352)
+        self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(1, weight=1)
-        header = ctk.CTkFrame(self, fg_color='transparent')
-        header.grid(row=0, column=0, sticky='ew', padx=24, pady=(16, 9))
+        header = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        header.grid(row=0, column=0, columnspan=2, sticky='ew', padx=24, pady=(16, 16))
         header.grid_columnconfigure(1, weight=1)
-        cassette = tk.Canvas(header, width=51, height=39, bg=BG, highlightthickness=0)
-        cassette.grid(row=0, column=0, rowspan=2, padx=(0, 15))
-        cassette.create_rectangle(2, 2, 49, 36, outline=ACCENT, width=2)
-        cassette.create_rectangle(8, 9, 43, 24, outline=ACCENT)
-        for x in (17, 34):
-            cassette.create_oval(x - 5, 12, x + 5, 22, outline=ACCENT, width=2)
-        self.label(header, 'VHS STUDIO', 23, weight='bold').grid(row=0, column=1, sticky='w')
-        self.label(header, self.t('Familienaufnahmen erhalten und aufbereiten'), 13, MUTED).grid(row=1, column=1, sticky='w')
+        self.cassette_icon = icon('cassette', size=(28,28))
+        ctk.CTkLabel(header, text='', image=self.cassette_icon, width=28).grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        self.label(header, 'VHS Studio', 20).grid(row=0, column=1, sticky='w')
+        self.version_label = self.label(header, f'v{VERSION} · MIT', 11, MUTED)
+        self.version_label.grid(row=1, column=1, sticky='w')
         actions = ctk.CTkFrame(header, fg_color='transparent')
-        actions.grid(row=0, column=2, rowspan=3, sticky='e')
-        self.folder_icon, self.ai_icon = icon('folder'), icon('ai')
-        ctk.CTkButton(actions, text=self.t('Ausgabe öffnen'), image=self.folder_icon, width=145, height=34, fg_color=PANEL, hover_color=EDGE, command=self.open_output).grid(row=0, column=0, padx=(0, 8), pady=(0, 8))
-        self.helpbutton = ctk.CTkButton(actions, text='ⓘ  ' + self.t('So funktioniert’s'), width=145, height=34, fg_color=PANEL, hover_color=EDGE, command=self.help)
-        self.helpbutton.grid(row=1, column=0, padx=(0, 8))
-        flag_image = Image.new('RGB', (28, 18))
-        for y in range(18):
-            for x in range(28):
-                if self.language == 'de':
-                    color = ('#171717', '#dc3030', '#f1c44b')[min(2, y // 6)]
-                else:
-                    color = '#254780'
-                    if abs(y - x * 18 / 28) < 2 or abs(y - (18 - x * 18 / 28)) < 2 or 11 <= x <= 16 or (6 <= y <= 11):
-                        color = '#f5f5f5'
-                    if 12 <= x <= 15 or 7 <= y <= 10:
-                        color = '#d72f43'
-                flag_image.putpixel((x, y), tuple(bytes.fromhex(color[1:])))
-        self.flag = ctk.CTkImage(light_image=flag_image, dark_image=flag_image, size=(28, 18))
-        self.language_button = ctk.CTkButton(actions, text='DE' if self.language == 'de' else 'EN', image=self.flag, width=105, height=34, fg_color=PANEL, hover_color=EDGE, command=self.switch_language)
-        self.language_button.grid(row=0, column=1, pady=(0, 8))
-        self.body = ctk.CTkScrollableFrame(self, fg_color=BG, corner_radius=0)
+        actions.grid(row=0, column=2, rowspan=2, sticky='e')
+        self.folder_icon, self.ai_icon, self.help_icon = icon('folder'), icon('ai'), icon('help')
+        ctk.CTkButton(actions, text=self.t('Ausgabe öffnen'), image=self.folder_icon, width=152, height=36, fg_color='transparent', hover_color=EDGE, command=self.open_output).grid(row=0, column=0, padx=(0, 8))
+        self.helpbutton = ctk.CTkButton(actions, text=self.t('So funktioniert’s'), image=self.help_icon, width=152, height=36, fg_color='transparent', hover_color=EDGE, command=self.help)
+        self.helpbutton.grid(row=0, column=1, padx=(0, 8))
+        self.mcp_button = ctk.CTkButton(actions, text='KI / MCP' if self.language=='de' else 'AI / MCP', image=self.ai_icon, width=104, height=36, fg_color='transparent', hover_color=EDGE, command=self.show_mcp)
+        self.mcp_button.grid(row=0, column=2, padx=(0, 8))
+        self.flag = language_flag(self.language)
+        self.language_button = ctk.CTkButton(actions, text='DE' if self.language=='de' else 'EN', image=self.flag, width=88, height=36, fg_color=PANEL, hover_color=EDGE, command=self.switch_language)
+        self.language_button.grid(row=0, column=3)
+
+        # The setup scrolls independently; results and run controls stay in view.
+        self.body = SettingsSidebar(self, width=312, fg_color=PANEL, corner_radius=8,
+            scrollbar_button_color=EDGE, scrollbar_button_hover_color=MUTED)
         self.body.grid(row=1, column=0, sticky='nsew', padx=(16, 8))
         self.body.grid_columnconfigure(0, weight=1)
-        self.label(self.body, '1 · Aufnahmen und Ziel wählen', 15, weight='bold').grid(row=0, column=0, sticky='w', padx=8, pady=(4, 8))
-        paths = ctk.CTkFrame(self.body, fg_color=PANEL, corner_radius=12)
-        paths.grid(row=1, column=0, sticky='ew', padx=8, pady=(0, 12))
-        paths.grid_columnconfigure(1, weight=1)
-        self.label(paths, self.t('Aufnahmen'), 14, weight='bold').grid(row=0, column=0, padx=18, pady=(16, 8), sticky='w')
-        self.source = ctk.CTkEntry(paths, height=37, placeholder_text=self.t('Ordner mit digitalisierten VHS-Aufnahmen auswählen'), fg_color=BG, border_color=EDGE)
-        self.source.grid(row=0, column=1, sticky='ew', pady=(16, 8))
-        self.source.bind('<KeyRelease>', lambda e: self.invalidate())
-        self.source_button = ctk.CTkButton(paths, text=self.t('Ordner wählen'), width=125, height=37, fg_color=EDGE, hover_color='#3d5262', command=lambda: self.browse(self.source))
-        self.source_button.grid(row=0, column=2, padx=16, pady=(16, 8))
-        self.label(paths, self.t('Ablage'), 14, weight='bold').grid(row=1, column=0, padx=18, pady=6, sticky='w')
-        self.mode = ctk.CTkOptionMenu(paths, values=[self.t('In Ausgabeordner exportieren'), self.t('Familienarchiv fortführen')], width=260, height=33, fg_color=EDGE, button_color=EDGE, command=self.mode_changed)
-        self.mode.grid(row=1, column=1, sticky='w', pady=6)
-        self.label(paths, self.t('Ziel'), 14, weight='bold').grid(row=2, column=0, padx=18, pady=(6, 12), sticky='w')
-        self.output = ctk.CTkEntry(paths, height=37, placeholder_text=self.t('Ausgabeordner'), fg_color=BG, border_color=EDGE)
-        self.output.grid(row=2, column=1, sticky='ew', pady=(6, 12))
-        self.output.bind('<KeyRelease>', lambda e: self.invalidate())
-        self.output_button = ctk.CTkButton(paths, text=self.t('Ordner wählen'), width=125, height=37, fg_color=EDGE, hover_color='#3d5262', command=lambda: self.browse(self.output))
-        self.output_button.grid(row=2, column=2, padx=16, pady=(6, 12))
-        self.recursive = ctk.CTkCheckBox(paths, text=self.t('Unterordner einbeziehen'), font=('Inter', 12), checkbox_width=17, checkbox_height=17, fg_color=ACCENT, checkmark_color=BG, command=self.invalidate)
+        paths = self.section('01', 'Aufnahmen und Ziel', 0)
+        paths.grid_columnconfigure(0, weight=1)
+        self.label(paths, 'Aufnahmen', 12, MUTED).grid(row=0, column=0, sticky='w', pady=(0, 4))
+        self.source = ctk.CTkEntry(paths, width=220, height=36, placeholder_text=self.t('Aufnahmeordner'))
+        self.source.grid(row=1, column=0, sticky='ew')
+        self.source.bind('<KeyRelease>', lambda e:self.invalidate())
+        self.source_button = ctk.CTkButton(paths, text='', image=self.folder_icon, width=36, height=36, command=lambda:self.browse(self.source))
+        self.source_button.grid(row=1, column=1, padx=(8, 0))
+        self.recursive = ctk.CTkCheckBox(paths, text=self.t('Unterordner einbeziehen'), font=('Inter', 12), checkbox_width=18, checkbox_height=18, command=self.invalidate)
         self.recursive.select()
-        self.recursive.grid(row=3, column=1, sticky='w', pady=(0, 15))
-        self.mode_hint = self.label(paths, self.t('Geprüfte MP4s werden im Ausgabeordner abgelegt.'), 12, MUTED)
-        self.mode_hint.grid(row=4, column=1, columnspan=2, sticky='w', pady=(0, 12))
-        self.autostart_button = ctk.CTkButton(paths, text=self.t('Autostart einrichten'), width=160, height=30, fg_color=EDGE, command=self.show_autostart)
-        self.autostart_button.grid(row=3, column=2, sticky='e', padx=16, pady=(0, 8))
-        self.label(self.body, '2 · Aufbereitung auswählen', 15, weight='bold').grid(row=2, column=0, sticky='w', padx=8, pady=(2, 8))
-        controls = ctk.CTkFrame(self.body, fg_color='transparent')
-        controls.grid(row=3, column=0, sticky='ew', padx=8, pady=(0, 12))
-        for col in range(3):
-            controls.grid_columnconfigure(col, weight=1, uniform='cards')
-        cards = []
-        for i in range(3):
-            frame = ctk.CTkFrame(controls, fg_color=PANEL, corner_radius=12)
-            frame.grid(row=0, column=i, sticky='nsew', padx=(0, 12) if i < 2 else 0)
-            frame.grid_columnconfigure(0, weight=1)
-            cards.append(frame)
-        self.deint = ctk.CTkSwitch(cards[0], text=self.t('Halbbilder korrigieren'), font=('Inter', 15, 'bold'), progress_color=ACCENT, command=self.invalidate)
+        self.recursive.grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 16))
+        self.label(paths, 'Ablage', 12, MUTED).grid(row=3, column=0, sticky='w', pady=(0, 4))
+        self.mode = ctk.CTkOptionMenu(paths, values=[self.t('In Ausgabeordner exportieren'), self.t('Familienarchiv fortführen')], width=268, height=36, command=self.mode_changed)
+        self.mode.grid(row=4, column=0, columnspan=2, sticky='ew')
+        self.label(paths, 'Ziel', 12, MUTED).grid(row=5, column=0, sticky='w', pady=(12, 4))
+        self.output = ctk.CTkEntry(paths, width=220, height=36, placeholder_text=self.t('Ausgabeordner'))
+        self.output.grid(row=6, column=0, sticky='ew')
+        self.output.bind('<KeyRelease>', lambda e:self.invalidate())
+        self.output_button = ctk.CTkButton(paths, text='', image=self.folder_icon, width=36, height=36, command=lambda:self.browse(self.output))
+        self.output_button.grid(row=6, column=1, padx=(8, 0))
+        self.mode_hint = self.label(paths, 'Geprüfte MP4s im Ausgabeordner.', 12, MUTED, wraplength=272, justify='left')
+        self.mode_hint.grid(row=7, column=0, columnspan=2, sticky='w', pady=(8, 0))
+
+        steps = self.section('02', 'Restaurierung wählen', 2)
+        steps.grid_columnconfigure(0, weight=1)
+        self.deint = ctk.CTkSwitch(steps, text=self.t('Halbbilder korrigieren'), font=('Inter', 14), command=self.invalidate)
         self.deint.select()
-        self.deint.grid(row=0, column=0, padx=17, pady=(18, 8), sticky='w')
-        self.label(cards[0], self.t('Ruhigere Bewegung, weniger Kammstreifen'), 12, MUTED).grid(row=1, column=0, sticky='w', padx=17)
-        self.method = MethodChoice(cards[0], values=['QTGMC', 'BWDIF'], command=lambda _: self.invalidate())
-        self.method.set('QTGMC')
-        self.method.grid(row=2, column=0, sticky='ew', padx=17, pady=12)
-        self.replace = ctk.CTkCheckBox(cards[0], text=self.t('BWDIF-Fassungen erneuern'), font=('Inter', 11), checkbox_width=17, checkbox_height=17, fg_color=ACCENT, checkmark_color=BG, command=self.invalidate)
-        self.replace.grid(row=3, column=0, sticky='w', padx=17, pady=(0, 17))
-        self.upscale = ctk.CTkSwitch(cards[1], text=self.t('Details vergrößern'), font=('Inter', 14, 'bold'), progress_color=ACCENT, command=self.invalidate)
-        self.upscale.grid(row=0, column=0, padx=17, pady=(18, 8), sticky='w')
-        self.label(cards[1], self.t('OpenProteus · zweifache Bildgröße'), 12, MUTED).grid(row=1, column=0, sticky='w', padx=17)
-        self.label(cards[1], self.t('Modell nachladen · nichtkommerziell'), 13).grid(row=2, column=0, padx=17, pady=14, sticky='w')
-        self.label(cards[1], self.t('Benötigt eine Vulkan-fähige Grafikkarte.\nVHS wird vorab deinterlaced.'), 12, MUTED, justify='left').grid(row=3, column=0, padx=17, pady=(0, 15), sticky='w')
-        self.ocr = ctk.CTkSwitch(cards[2], text=self.t('Datumsstempel lesen'), font=('Inter', 15, 'bold'), progress_color=ACCENT, command=self.invalidate)
-        self.ocr.grid(row=0, column=0, padx=17, pady=(18, 8), sticky='w')
-        self.ocr_hint = self.label(cards[2], self.t('Mehrere Aufnahmetage auf einer Kassette?\nHinweise für eine spätere Trennung finden.'), 12, MUTED, justify='left')
-        self.ocr_hint.grid(row=1, column=0, sticky='w', padx=17)
-        self.rate_label = self.label(cards[2], 'Scan-Raster · 1 Bild/s', 13)
-        self.rate_label.grid(row=2, column=0, padx=17, pady=(12, 5), sticky='w')
-        self.rate = ctk.CTkSlider(cards[2], from_=0, to=4, number_of_steps=4, progress_color=ACCENT, button_color=ACCENT, command=self.rate_changed)
+        self.deint.grid(row=0, column=0, sticky='w')
+        self.label(steps, 'Ruhigere Bewegung, weniger Kammstreifen', 12, MUTED, wraplength=272, justify='left').grid(row=1, column=0, sticky='w', pady=(4, 12))
+        self.method = MethodChoice(steps, values=['QTGMC', 'BWDIF'], command=lambda _:self.invalidate())
+        self.method.grid(row=2, column=0, sticky='ew')
+        self.replace = ctk.CTkCheckBox(steps, text=self.t('BWDIF-Fassungen erneuern'), font=('Inter', 12), checkbox_width=18, checkbox_height=18, command=self.invalidate)
+        self.replace.grid(row=3, column=0, sticky='w', pady=(12, 20))
+        ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=4, column=0, sticky='ew', pady=(0, 20))
+        self.upscale = ctk.CTkSwitch(steps, text=self.t('Details vergrößern'), font=('Inter', 14), command=self.invalidate)
+        self.upscale.grid(row=5, column=0, sticky='w')
+        self.label(steps, 'OpenProteus · zweifache Bildgröße', 12, MUTED).grid(row=6, column=0, sticky='w', pady=(4, 4))
+        self.label(steps, 'Vulkan-Grafikkarte nötig. Modell wird bei Bedarf geladen; nichtkommerzielle Lizenz.', 12, MUTED, wraplength=272, justify='left').grid(row=7, column=0, sticky='w', pady=(0, 20))
+        ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=8, column=0, sticky='ew', pady=(0, 20))
+        self.ocr = ctk.CTkSwitch(steps, text=self.t('Datumsstempel lesen'), font=('Inter', 14), command=self.invalidate)
+        self.ocr.grid(row=9, column=0, sticky='w')
+        self.ocr_hint = self.label(steps, 'Verschiedene Aufnahmetage finden. Die Erkennung liefert Hinweise für spätere Schnitte.', 12, MUTED, wraplength=272, justify='left')
+        self.ocr_hint.grid(row=10, column=0, sticky='w', pady=(4, 12))
+        self.rate_label = self.label(steps, 'Scan-Raster · 1 Bild/s', 12)
+        self.rate_label.grid(row=11, column=0, sticky='w', pady=(0, 8))
+        self.rate = SettingsSlider(steps, from_=0, to=4, number_of_steps=4, command=self.rate_changed)
         self.rate.set(2)
-        self.rate.grid(row=3, column=0, sticky='ew', padx=17, pady=(0, 8))
-        self.label(cards[2], self.t('Nur Fundstellen · kein automatischer Schnitt.'), 11, MUTED).grid(row=4, column=0, padx=17, pady=(0, 12), sticky='w')
-        self.ocr_options_button = ctk.CTkButton(cards[2], text=self.t('Kamera-OCR einstellen …'), height=30, fg_color=EDGE, command=self.show_ocr_options)
-        self.ocr_options_button.grid(row=5, column=0, padx=17, pady=(0, 12), sticky='ew')
-        self.label(self.body, '3 · Prüfen, ausprobieren und starten', 15, weight='bold').grid(row=4, column=0, sticky='w', padx=8, pady=(2, 8))
-        center = ctk.CTkFrame(self.body, fg_color=PANEL, corner_radius=12)
-        center.grid(row=5, column=0, sticky='nsew', padx=8, pady=(0, 8))
-        center.grid_columnconfigure(0, weight=1)
-        center.grid_rowconfigure(2, weight=1)
-        bar = ctk.CTkFrame(center, fg_color='transparent')
-        bar.grid(row=0, column=0, sticky='ew', padx=17, pady=(12, 7))
-        bar.grid_columnconfigure(0, weight=1)
-        self.queue_title = self.label(bar, self.t('Arbeitsbereich'), 15, weight='bold')
-        self.queue_title.grid(row=0, column=0, sticky='w')
-        self.label(bar, self.t('Dateien pro Lauf'), 12, MUTED).grid(row=0, column=1, padx=(10, 8))
-        self.limit = ctk.CTkEntry(bar, width=56, height=30, fg_color=BG, border_color=EDGE)
-        self.limit.insert(0, '2')
-        self.limit.grid(row=0, column=2)
-        self.limit.bind('<KeyRelease>', lambda e: self.invalidate())
-        self.label(bar, self.t('0 = alle'), 11, MUTED).grid(row=0, column=3, padx=(7, 15))
+        self.rate.grid(row=12, column=0, sticky='ew')
+        self.label(steps, 'Nur Fundstellen · kein automatischer Schnitt.', 11, MUTED, wraplength=272).grid(row=13, column=0, sticky='w', pady=(8, 12))
+        self.ocr_options_button = ctk.CTkButton(steps, text=self.t('Kamera-OCR einstellen …'), height=32, command=self.show_ocr_options)
+        self.ocr_options_button.grid(row=14, column=0, sticky='ew')
+
+        run = self.section('03', 'Ausgabe und Ausführung', 4)
+        run.grid_columnconfigure(0, weight=1)
+        self.label(run, 'Videoformat', 12, MUTED).grid(row=0, column=0, sticky='w', pady=(0, 4))
+        self.output_profile = ctk.CTkOptionMenu(run, values=[self.t('HEVC · 10 Bit'), self.t('H.264 · kompatibel')], height=36, command=lambda _:self.invalidate())
+        self.output_profile.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(0, 12))
         self.cpu_names = ['Schonend', 'Ausgewogen', 'Volle Leistung', 'Hintergrund / Spielen']
-        self.cpu = ctk.CTkOptionMenu(bar, values=[self.t(x) for x in self.cpu_names], width=190, height=30, fg_color=EDGE, button_color=EDGE, command=lambda _: self.invalidate())
-        self.cpu.set(self.t('Schonend'))
-        self.label(bar,self.t('Ressourcen'),12,MUTED).grid(row=0,column=4,padx=(0,8))
-        self.cpu.grid(row=0, column=5)
+        self.label(run, 'Ressourcen', 12, MUTED).grid(row=2, column=0, sticky='w', pady=(0, 4))
+        self.cpu = ctk.CTkOptionMenu(run, values=[self.t(x) for x in self.cpu_names], height=36, command=lambda _:self.invalidate())
+        self.cpu.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(0, 12))
+        self.label(run, 'Dateien pro Lauf', 12, MUTED).grid(row=4, column=0, sticky='w')
+        self.limit = ctk.CTkEntry(run, width=64, height=36)
+        self.limit.insert(0, '2')
+        self.limit.grid(row=4, column=1, sticky='e')
+        self.limit.bind('<KeyRelease>', lambda e:self.invalidate())
+        self.label(run, '0 = alle', 11, MUTED).grid(row=5, column=1, sticky='e', pady=(4, 12))
+        self.autostart_button = ctk.CTkButton(run, text=self.t('Autostart einrichten'), height=32, command=self.show_autostart)
+        self.autostart_button.grid(row=6, column=0, columnspan=2, sticky='ew')
+
+        center = ctk.CTkFrame(self, fg_color='transparent')
+        center.grid(row=1, column=1, sticky='nsew', padx=(16, 24))
+        center.grid_columnconfigure(0, weight=1)
+        center.grid_rowconfigure(3, weight=1)
+        self.queue_title = self.label(center, 'Deine Aufnahmen', 30)
+        self.queue_title.configure(font=('Georgia', 30))
+        self.queue_title.grid(row=0, column=0, sticky='w', pady=(8, 4))
+        self.label(center, 'Prüfen. Vergleichen. Wieder ansehen.', 14, MUTED).grid(row=1, column=0, sticky='w', pady=(0, 20))
         tools = ctk.CTkFrame(center, fg_color='transparent')
-        tools.grid(row=1, column=0, sticky='ew', padx=17, pady=(0, 8))
-        self.preview_button = ctk.CTkButton(tools, text=self.t('Kurz ausprobieren'), width=145, height=32, fg_color=EDGE, command=self.show_preview)
+        tools.grid(row=2, column=0, sticky='ew', pady=(0, 12))
+        self.preview_button = ctk.CTkButton(tools, text=self.t('Kurz ausprobieren'), width=144, height=36, fg_color=EDGE, command=self.show_preview)
         self.preview_button.pack(side='left', padx=(0, 8))
-        self.plan_button = ctk.CTkButton(tools, text=self.t('Arbeitszettel'), width=130, height=32, fg_color=EDGE, command=self.show_preflight)
-        self.plan_button.pack(side='left', padx=(0, 8))
-        ctk.CTkButton(tools, text=self.t('Komponenten'), width=120, height=32, fg_color=EDGE, command=self.show_components).pack(side='left', padx=(0, 8))
-        ctk.CTkButton(tools, text=self.t('Läufe'), width=85, height=32, fg_color=EDGE, command=self.show_jobs).pack(side='left')
-        self.output_profile = ctk.CTkOptionMenu(tools, values=[self.t('HEVC · 10 Bit'), self.t('H.264 · kompatibel')], width=175, height=32, fg_color=EDGE, button_color=EDGE, command=lambda _: self.invalidate())
-        self.output_profile.set(self.t('HEVC · 10 Bit'))
-        self.output_profile.pack(side='right')
-        self.tabs = ctk.CTkTabview(center, fg_color=BG, anchor='nw',
+        self.plan_button = ctk.CTkButton(tools, text=self.t('Arbeitsplan'), width=104, height=36, fg_color='transparent', border_width=1, border_color=EDGE, command=self.show_preflight)
+        self.plan_button.pack(side='left')
+        ctk.CTkButton(tools, text=self.t('Läufe'), width=64, height=36, fg_color='transparent', command=self.show_jobs).pack(side='right')
+        ctk.CTkButton(tools, text=self.t('Komponenten'), width=112, height=36, fg_color='transparent', command=self.show_components).pack(side='right')
+        self.tabs = WorkspaceTabs(center, fg_color=PANEL, anchor='nw',
             segmented_button_fg_color=PANEL, segmented_button_unselected_color=PANEL,
             segmented_button_unselected_hover_color=EDGE,
-            segmented_button_selected_color='#315a52',
-            segmented_button_selected_hover_color='#3b7065',
-            text_color=TEXT, corner_radius=9, height=370)
-        self.tabs._segmented_button.configure(font=('Inter', 13, 'bold'), height=36, corner_radius=7, border_width=5, dynamic_resizing=False)
-        self.tabs.grid(row=2, column=0, sticky='nsew', padx=14, pady=(0, 13))
+            segmented_button_selected_color=SELECTED,
+            segmented_button_selected_hover_color=EDGE,
+            text_color=TEXT, corner_radius=8, height=360)
+        self.tabs._segmented_button.configure(font=('Inter', 13), height=40, corner_radius=6, border_width=4, dynamic_resizing=False)
+        self.tabs.grid(row=3, column=0, sticky='nsew')
         queue_tab = self.tabs.add(self.t('Dateien'))
         log_tab = self.tabs.add(self.t('Protokoll'))
         stamps = self.tabs.add(self.t('Datumsfunde'))
@@ -332,19 +316,25 @@ class Studio(ctk.CTk):
         queue_tab.grid_rowconfigure(0, weight=1)
         style = ttk.Style()
         style.theme_use('clam')
-        style.configure('VHS.Treeview', background=BG, foreground=TEXT, fieldbackground=BG, borderwidth=0, bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE, relief='flat', rowheight=31, font=('Inter', 11))
+        style.configure('VHS.Treeview', background=BG, foreground=TEXT, fieldbackground=BG, borderwidth=0, bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE, relief='flat', rowheight=32, font=('Inter', 11))
         style.layout('VHS.Treeview', [('Treeview.treearea', {'sticky':'nswe'})])
         style.configure('VHS.Treeview.Heading', background=PANEL, foreground=MUTED, font=('Inter', 10), relief='flat')
-        style.map('VHS.Treeview', background=[('selected', '#2e574f')], foreground=[('selected', TEXT)])
+        style.map('VHS.Treeview', background=[('selected', SELECTED)], foreground=[('selected', TEXT)])
         self.tree = ttk.Treeview(queue_tab, columns=('name', 'length', 'action', 'status'), show='headings', style='VHS.Treeview', height=4)
-        for key, title, width in [('name', self.t('Aufnahme'), 310), ('length', self.t('Dauer'), 80), ('action', self.t('Bearbeitung'), 380), ('status', 'Status', 120)]:
+        for key, title, width in [('name', self.t('Aufnahme'), 200), ('length', self.t('Dauer'), 72), ('action', self.t('Bearbeitung'), 190), ('status', 'Status', 100)]:
             self.tree.heading(key, text=title, anchor='w')
             self.tree.column(key, width=width, minwidth=65, stretch=key in ('name', 'action'))
         self.tree.grid(row=0, column=0, sticky='nsew')
         horizontal = ctk.CTkScrollbar(queue_tab, orientation='horizontal', command=self.tree.xview)
         horizontal.grid(row=1, column=0, sticky='ew')
         self.tree.configure(xscrollcommand=horizontal.set)
-        self.empty_queue=self.label(queue_tab,self.t('Noch keine Dateien geprüft.\nQuelle wählen und »Dateien prüfen« starten.'),13,MUTED,justify='center')
+        self.empty_queue=ctk.CTkFrame(queue_tab, fg_color=BG, corner_radius=0)
+        self.empty_cassette = icon('cassette', size=(176,176))
+        ctk.CTkLabel(self.empty_queue,text='',image=self.empty_cassette).pack(pady=(0, 12))
+        title=self.label(self.empty_queue, 'Deine Sammlung beginnt hier', 24)
+        title.configure(font=('Georgia',24))
+        title.pack()
+        self.label(self.empty_queue, 'Links den Aufnahmeordner wählen,\ndann unten »Dateien prüfen« starten.', 13, MUTED, justify='center').pack(pady=(8,0))
         self.empty_queue.place(relx=.5,rely=.55,anchor='center')
         from review_ui import ReviewWorkspace, TapeCard
         self.review_workspace = ReviewWorkspace(stamps, self.language,
@@ -357,9 +347,9 @@ class Studio(ctk.CTk):
         self.tape_card.grid(row=0, column=0, sticky='nsew')
         exportbar = ctk.CTkFrame(stamps, fg_color='transparent')
         exportbar.grid(row=1, column=0, sticky='ew', pady=(9, 0))
-        self.copy_data_button = ctk.CTkButton(exportbar, text=self.t('Funddaten kopieren'), width=145, height=30, fg_color=EDGE, command=lambda: self.copy_ocr(False))
+        self.copy_data_button = ctk.CTkButton(exportbar, text=self.t('Funddaten kopieren'), width=145, height=32, fg_color=EDGE, command=lambda: self.copy_ocr(False))
         self.copy_data_button.pack(side='left', padx=(0, 8))
-        self.copy_prompt_button = ctk.CTkButton(exportbar, text=self.t('KI-Prüfauftrag kopieren'), width=175, height=30, fg_color=EDGE, command=lambda: self.copy_ocr(True))
+        self.copy_prompt_button = ctk.CTkButton(exportbar, text=self.t('KI-Prüfauftrag kopieren'), width=175, height=32, fg_color=EDGE, command=lambda: self.copy_ocr(True))
         self.copy_prompt_button.pack(side='left')
         scroll = ctk.CTkScrollbar(queue_tab, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky='ns')
@@ -368,13 +358,13 @@ class Studio(ctk.CTk):
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
         footer = ctk.CTkFrame(self, fg_color='transparent')
-        footer.grid(row=2, column=0, sticky='ew', padx=24, pady=(10, 12))
+        footer.grid(row=2, column=0, columnspan=2, sticky='ew', padx=24, pady=(16, 16))
         footer.grid_columnconfigure(0, weight=1)
-        self.status = self.label(footer, self.t('Quelle wählen und Dateien prüfen.'), 14, wraplength=520, justify='left')
+        self.status = self.label(footer, self.t('Quelle wählen und Dateien prüfen.'), 14, wraplength=480, justify='left')
         self.status.grid(row=0, column=0, sticky='w')
-        self.detail = self.label(footer, self.t('Benötigte Komponenten werden bei erster Nutzung geprüft. Quellen bleiben beim Export erhalten.'), 11, MUTED, wraplength=520, justify='left')
+        self.detail = self.label(footer, self.t('Benötigte Komponenten werden bei erster Nutzung geprüft. Quellen bleiben beim Export erhalten.'), 11, MUTED, wraplength=480, justify='left')
         self.detail.grid(row=1, column=0, sticky='w', pady=(3, 8))
-        self.progress = ctk.CTkProgressBar(footer, height=6, progress_color=ACCENT, fg_color=EDGE)
+        self.progress = ctk.CTkProgressBar(footer, height=3, progress_color=ACCENT, fg_color=EDGE)
         self.progress.set(0)
         self.progress.grid(row=2, column=0, sticky='ew', padx=(0, 18))
         self.notifications=ctk.CTkCheckBox(footer,text=self.t('Windows-Benachrichtigungen'),font=('Inter',11),
@@ -383,20 +373,18 @@ class Studio(ctk.CTk):
         self.notifications.grid(row=3,column=0,sticky='w',pady=(9,0))
         buttons = ctk.CTkFrame(footer, fg_color='transparent')
         buttons.grid(row=0, column=1, rowspan=3, sticky='e')
-        self.scan_button = ctk.CTkButton(buttons, text=self.t('Dateien prüfen'), width=135, height=42, fg_color=EDGE, hover_color='#3d5262', command=self.scan)
-        self.scan_button.grid(row=0, column=0, padx=(0, 9))
-        self.start_button = ctk.CTkButton(buttons, text=self.t('Restaurierung starten'), width=174, height=42, fg_color=EDGE, hover_color='#87e3ce', text_color=BG, text_color_disabled=MUTED, font=('Inter', 13, 'bold'), state='disabled', command=self.start)
+        self.scan_button = ctk.CTkButton(buttons, text=self.t('Dateien prüfen'), width=135, height=44, fg_color=EDGE, hover_color='#48443e', command=self.scan)
+        self.scan_button.grid(row=0, column=0, padx=(0, 8))
+        self.start_button = ctk.CTkButton(buttons, text=self.t('Restaurierung starten'), width=174, height=44, fg_color=EDGE, hover_color='#e8cc9c', text_color=BG, text_color_disabled=MUTED, font=('Inter', 13, 'bold'), state='disabled', command=self.start)
         self.start_button.grid(row=0, column=1)
-        self.stop_button = ctk.CTkButton(buttons, text=self.t('Abbrechen'), width=100, height=30, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.stop, state='disabled')
+        self.stop_button = ctk.CTkButton(buttons, text=self.t('Abbrechen'), width=100, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.stop, state='disabled')
         self.stop_button.grid(row=1, column=1, sticky='e', pady=(5, 0))
-        self.pause_button = ctk.CTkButton(buttons, text=self.t('Nach Video pausieren'), width=160, height=30, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
+        self.pause_button = ctk.CTkButton(buttons, text=self.t('Nach Video pausieren'), width=160, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
         self.pause_button.grid(row=1, column=0, sticky='w', pady=(5, 0))
         self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.cpu, self.rate, self.language_button, self.autostart_button,self.notifications,self.output_profile,self.ocr_options_button]
-        self.version_label = self.label(header, f'v{VERSION} · MIT', 11, MUTED)
-        self.version_label.grid(row=2, column=1, sticky='w', pady=(3, 0))
-        self.mcp_button = ctk.CTkButton(actions, text='KI / MCP' if self.language == 'de' else 'AI / MCP', image=self.ai_icon, width=105, height=34, fg_color=PANEL, hover_color=EDGE, command=self.show_mcp)
-        self.mcp_button.grid(row=1, column=1)
         self.tooltips = []
+        self.tooltips.append(Tooltip(self.source_button, self.t('Aufnahmeordner wählen')))
+        self.tooltips.append(Tooltip(self.output_button, self.t('Ausgabeordner wählen')))
         for name in ('source', 'output', 'mode', 'deint', 'method', 'replace', 'upscale', 'ocr', 'limit'):
             self.tooltips.append(Tooltip(getattr(self, name), TOOLTIPS[name][0 if self.language == 'de' else 1]))
         self.tooltips.append(Tooltip(self.ocr_hint, TOOLTIPS['ocr'][0 if self.language == 'de' else 1]))
@@ -480,9 +468,9 @@ class Studio(ctk.CTk):
             return
         from preflight import report
         try:
-            self.text_dialog(self.t('Arbeitszettel'), report(self.config(), self.plan, self.language))
+            self.text_dialog(self.t('Arbeitsplan'), report(self.config(), self.plan, self.language))
         except Exception as exc:
-            messagebox.showerror(self.t('Arbeitszettel'), str(exc), parent=self)
+            messagebox.showerror(self.t('Arbeitsplan'), str(exc), parent=self)
 
     def show_components(self):
         from preflight import components_text
@@ -605,7 +593,7 @@ class Studio(ctk.CTk):
             output_profile='compatible' if self.output_profile.get()==self.t('H.264 · kompatibel') else 'restoration')
         if self.ocr_profile is not None:
             options['ocr_profile'] = self.ocr_profile
-        return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, gentle=self.cpu.get() == self.t(self.t('Schonend')), cpu_mode=dict(zip([self.t(x) for x in self.cpu_names], ['gentle', 'balanced', 'full', 'background']))[self.cpu.get()], ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
+        return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, gentle=self.cpu.get() == self.t('Schonend'), cpu_mode=dict(zip([self.t(x) for x in self.cpu_names], ['gentle', 'balanced', 'full', 'background']))[self.cpu.get()], ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
 
     def launch(self, cfg, scan):
         if self.preview_dialog and self.preview_dialog.winfo_exists():
@@ -647,7 +635,7 @@ class Studio(ctk.CTk):
         try:
             cfg = self.config()
             self.tree.delete(*self.tree.get_children())
-            self.queue_title.configure(text=self.t('Arbeitsbereich'))
+            self.queue_title.configure(text=self.t('Deine Aufnahmen'))
             self.status.configure(text=self.t('Aufnahmen werden geprüft …'))
             self.write(self.t('Quelle prüfen: ') + cfg['source'])
             self.launch(cfg, True)
@@ -690,8 +678,8 @@ class Studio(ctk.CTk):
                 self.tree.insert('', 'end', iid=str(i), values=(job['name'], length, self.t(job['action']), self.t('Bereit')))
             for error in event['errors']:
                 self.write(error)
-            self.queue_title.configure(text=self.t(f'Warteschlange · {len(self.plan)} Dateien'))
-            self.status.configure(text=self.t(f'{len(self.plan)} Aufnahmen bereit.') if self.plan else self.t('Keine passenden Aufnahmen gefunden.'))
+            self.queue_title.configure(text=self.t('Deine Aufnahmen'))
+            self.status.configure(text=self.t('Eine Aufnahme bereit.') if len(self.plan)==1 else self.t(f'{len(self.plan)} Aufnahmen bereit.') if self.plan else self.t('Keine passenden Aufnahmen gefunden.'))
             self.finished = True
         elif kind == 'job':
             self.publishing = False
@@ -831,10 +819,13 @@ class Studio(ctk.CTk):
         self.review_workspace.open_selected()
 
     def rate_changed(self, value):
-        rate = [0.25, 0.5, 1.0, 2.0, 4.0][round(float(value))]
-        formatted = self.t(f'{rate:g}').replace('.', ',') if self.language == 'de' else self.t(f'{rate:g}')
-        self.rate_label.configure(text=self.t(f'Scan-Raster · {formatted} Bild/s') if self.language == 'de' else self.t(f'Scan frequency · {formatted} fps'))
+        self.update_rate_label(value)
         self.invalidate()
+
+    def update_rate_label(self, value):
+        rate = [0.25, 0.5, 1.0, 2.0, 4.0][round(float(value))]
+        formatted = f'{rate:g}'.replace('.', ',') if self.language == 'de' else f'{rate:g}'
+        self.rate_label.configure(text=self.t('Scan-Raster') + f' · {formatted} ' + self.t('Bild/s'))
 
     def switch_language(self):
         if self.proc:
@@ -889,19 +880,10 @@ class Studio(ctk.CTk):
         self.tabs._segmented_button.grid_configure(sticky='ew')
         for widget, value in selections:
             widget.set(trans(value))
-        image = Image.new('RGB', (28,18))
-        for y in range(18):
-            for x in range(28):
-                color = ('#171717','#dc3030','#f1c44b')[min(2,y//6)] if self.language == 'de' else '#254780'
-                if self.language == 'en':
-                    if abs(y-x*18/28)<2 or abs(y-(18-x*18/28))<2 or 11<=x<=16 or 6<=y<=11:
-                        color='#f5f5f5'
-                    if 12<=x<=15 or 7<=y<=10:
-                        color='#d72f43'
-                image.putpixel((x,y),tuple(bytes.fromhex(color[1:])))
-        self.flag = ctk.CTkImage(light_image=image,dark_image=image,size=(28,18))
+        self.flag = language_flag(self.language)
         self.language_button.configure(text='DE' if self.language=='de' else 'EN', image=self.flag)
         self.mcp_button.configure(text='KI / MCP' if self.language=='de' else 'AI / MCP')
+        self.update_rate_label(self.rate.get())
         self.title(self.t('VHS Studio · Familienaufnahmen aufbereiten'))
         for tooltip in self.tooltips:
             tooltip.leave()
@@ -1083,7 +1065,7 @@ class Studio(ctk.CTk):
             self.clipboard_append(text)
             self.review_workspace.notice.configure(text=self.t('KI-Prüfauftrag kopiert.' if prompt else 'Funddaten kopiert.'))
         except (OSError, ValueError):
-            messagebox.showinfo(self.t(self.t('Datumsfunde')), self.t(self.t('Noch keine OCR-Daten vorhanden. Erst einen Lauf mit Datums-OCR abschließen.')), parent=self)
+            messagebox.showinfo(self.t('Datumsfunde'), self.t('Noch keine OCR-Daten vorhanden. Erst einen Lauf mit Datums-OCR abschließen.'), parent=self)
 
     def show_mcp(self):
         dialog = protect_window(ctk.CTkToplevel(self))
