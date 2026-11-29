@@ -55,7 +55,7 @@ class PreviewTests(unittest.TestCase):
     def test_render_uses_production_filters_but_never_publishes_or_runs_ocr(self):
         import engine
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             source = root/'source.mkv'
             source.write_bytes(b'unchanged input')
             work = root/'preview'
@@ -110,9 +110,12 @@ class PlayerViewportTests(unittest.TestCase):
     def test_stopped_frame_resizes_in_both_dimensions_without_decoding_again(self):
         import site
         site.addsitedir(str(Path(__file__).parent/'builddeps'))
+        try:
+            from PIL import Image
+            import customtkinter as ctk
+        except ImportError:
+            self.skipTest('The optional preview UI dependencies are not installed.')
         from preview_ui import VideoPlayer
-        from PIL import Image
-        import customtkinter as ctk
         window=ctk.CTk()
         window.geometry('760x620')
         player=VideoPlayer(window)
