@@ -7,8 +7,6 @@ recordings easier to watch and organise. The app speaks **English and German**.
 
 ![VHS Studio on Windows: restoration workflow, recording queue and cassette progress indicator](assets/screenshots/vhs-studio.png)
 
-*The interface with example recordings and generic folders. No personal footage
-or private computer paths are shown.*
 
 > I'm a software engineer, but my free time is limited. I'm building VHS Studio
 > with AI coding agents — essentially vibe-coding — to turn a personal restoration
