@@ -112,6 +112,37 @@ EN = {
 "Noch keine OCR-Daten vorhanden. Erst einen Lauf mit Datums-OCR abschließen.":"No OCR data yet. Complete a run with date OCR enabled first.",
 }
 
+EN.update({
+    '1 · Aufnahmen und Ziel wählen': '1 · Choose recordings and destination',
+    '2 · Aufbereitung auswählen': '2 · Choose restoration steps',
+    '3 · Prüfen, ausprobieren und starten': '3 · Check, try and start',
+    'BWDIF-Fassungen erneuern': 'Replace BWDIF versions',
+    'Kurz ausprobieren': 'Try a short excerpt',
+    'Arbeitszettel': 'Processing plan',
+    'Komponenten': 'Components',
+    'Kamera-OCR einstellen …': 'Set up camera OCR …',
+    'Läufe': 'Jobs',
+    'Bandkarte': 'Tape card',
+    'HEVC · 10 Bit': 'HEVC · 10 bit',
+    'H.264 · kompatibel': 'H.264 · compatible',
+    'Nach Video pausieren': 'Pause after this video',
+    'Ungespeicherte Bandkarte': 'Unsaved tape card',
+    'Speicherung läuft': 'Saving in progress',
+    'Hinweis: ': 'Notice: ',
+    'Hinweise zur Ablage stehen im Protokoll.': 'Publication notices are shown in the log.',
+    'Fertig mit Hinweisen · bitte das Protokoll prüfen.': 'Completed with notices · please check the log.',
+    'Bitte warten, bis die Bewertung gespeichert ist.': 'Please wait until the review has been saved.',
+    'Nicht gespeicherte Notizen verwerfen und VHS Studio schließen?': 'Discard unsaved notes and close VHS Studio?',
+    'Pause nach dem aktuellen Video angefordert.': 'Pause requested after the current video.',
+    'Pause nicht gesetzt · Lauf beendet oder nicht verfügbar. Details unter »Läufe«.': 'Pause not set · job stopped or unavailable. See Jobs for details.',
+    'Lauf pausiert · offene Videos über »Läufe« fortsetzen.': 'Batch paused · resume remaining recordings from Jobs.',
+    'Fertige Ausgaben bleiben erhalten.': 'Completed outputs are kept.',
+    'Bitte zuerst den laufenden Auftrag beenden.': 'Please finish the active job first.',
+    'Bitte zuerst das Vorschaufenster schließen.': 'Please close the preview window first.',
+    'Für einen Vergleich Halbbildkorrektur oder Vergrößerung aktivieren.': 'Enable deinterlacing or upscaling for a comparison.',
+    'Benötigte Komponenten werden bei erster Nutzung geprüft. Quellen bleiben beim Export erhalten.': 'Required components are checked on first use. Export preserves source files.',
+})
+
 def translate(language, text):
     text=str(text)
     if language=="de":
@@ -206,3 +237,12 @@ EN.update({'Update wird geladen …':'Downloading update …','Update bereit · 
 EN.update({'Modell nachladen · nichtkommerziell':'Model download · noncommercial'})
 EN.update({'Windows-Benachrichtigungen':'Windows notifications'})
 EN.update({'Familienarchiv einrichten':'Set up family archive','Archiveinrichtung abgebrochen.':'Archive setup cancelled.', 'Archivstruktur anlegen?\n\nNeue Archive verwenden _OriginalCuts, _Deinterlaced, _CutCorrections und _Administration. Vorhandene deutsche Ordner werden weiterverwendet. Jetzt werden nur Ordner angelegt; Videos werden erst nach »Restaurierung starten« bearbeitet und archiviert.':'Create the archive folders?\n\nNew archives use _OriginalCuts, _Deinterlaced, _CutCorrections and _Administration. Existing German folders are reused. Only folders will be created now; recordings are processed and archived only after you select Start restoration.'})
+
+EN.update({
+'Aufnahme-Notizen':'Recording notes',
+'Ungespeicherte Aufnahme-Notizen':'Unsaved recording notes',
+'Einführung und Hinweise':'Introduction and guidance',
+'Neue Funktionen beim ersten Öffnen kurz erklären':'Explain new features when first opened',
+'Einführung erneut anzeigen':'Show introduction again',
+'HEVC ist H.265. Die 10-Bit-Ausgabe speichert feinere Helligkeitsabstufungen. H.264 ist auf älteren Geräten oft leichter abspielbar.':'HEVC is H.265. The 10-bit output stores finer brightness gradations. H.264 is often easier to play on older devices.',
+})

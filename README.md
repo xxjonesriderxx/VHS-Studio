@@ -33,13 +33,33 @@ running tasks before applying them.
 ## What you can do
 
 - **Correct interlacing:** QTGMC for quality, or BWDIF for faster processing.
+- **Try a short excerpt:** compare the original and selected restoration in a
+  synchronized, moving side-by-side preview before processing a whole tape.
+  Previews are silent, temporary and deleted when their window closes.
 - **Enhance details:** local OpenProteus 2× upscaling on a suitable Vulkan GPU.
 - **Read date stamps:** adjustable OCR sampling to find different recording days
-  inside one digitised tape.
+  inside one digitised tape. The default reads just the four corners; adjust
+  corner sizes, select the top/bottom bands or choose your own region. Choose the camera's date format;
+  two-digit years require an explicit century rule. Changed profiles scan
+  separately and preserve previous observations.
+- **Check dates yourself:** inspect neighboring frames and a magnified stamp,
+  then confirm, correct, reject or mark a reading uncertain with a rationale.
+  Time groups and filters make long lists easier to review.
 - **Review with AI:** copy a local review prompt; an agent can inspect frames and
   write back dates, boundaries, uncertainty and its provider/model attribution.
+- **Keep family context:** save a recording's title, approximate date, place and
+  memories separately from camera readings. Add manual time markers and export
+  a plain-text jump list; this does not change the video.
+- **Choose the output:** HEVC/10-bit for the existing restoration profile, or
+  H.264/8-bit with AAC for broader playback compatibility. Actual device support
+  still varies. A small `.vhs.json` archive pass records source/output checksums
+  and processing choices beside each generated video.
 - **Run in the background:** resource modes, optional login startup and Windows
-  notifications for start, completion and errors.
+  notifications for start, completion and errors. The local jobs window includes
+  GUI, API and login runs. Pause after the current video and resume the remaining
+  files as a new job; completed files are kept.
+- **See the plan:** inspect intended outputs, archive moves, existing-file
+  conflicts and required components before starting.
 - **Automate locally:** standard MCP or a JSON command interface; see
   [AI-CONTROL.md](AI-CONTROL.md).
 
@@ -51,8 +71,9 @@ cut videos or send footage to an AI provider.
 
 1. Choose your recordings and an output folder.
 2. Enable the restoration steps you want.
-3. Check the files and inspect the queue.
-4. Start restoration and review the resulting video.
+3. Check the files, inspect the processing plan and try a short preview.
+4. Start restoration and review the resulting video. The start controls stay
+   accessible while the main content scrolls on smaller screens.
 
 Export preserves source files. Optional family-archive mode moves previous
 versions into archive folders after verification. New archives use English folder
@@ -69,6 +90,27 @@ OCR data, reviews and logs live under the destination's
 equivalent. SQLite is the source of truth; JSON and CSV exports are included.
 The Date findings table refreshes automatically. Double-click a row for evidence
 and review history.
+
+**Recording notes** holds your own title, approximate date, place and memories
+for a selected video. These are separate from recognised camera dates. Manual
+time markers remember moments without cutting the footage. First-use hints
+explain the optional features; turn them off or replay the introduction under
+**How it works → Introduction and guidance**.
+
+Manual reviews preserve the raw OCR text and its full review history. Frame
+navigation shows requested positions in seconds; it does not certify an exact
+frame boundary. Family cards live in the separate `VHS-Library.sqlite3` beside
+the OCR database. Cards and markers identify one exact source file by path,
+size and modification time. During the app's verified archive moves, existing
+cards and markers follow the same physical file to its archive location.
+They are not inherited by newly rendered versions or arbitrary external moves.
+Conflicting metadata is preserved and reported in the run log. Text jump lists
+apply to that exact video timeline.
+
+The jobs window can create a small support summary after showing its exact
+contents. It contains outcome counts, program version and run origin; it excludes
+footage, images, filenames, personal paths, family notes and raw error messages.
+Nothing is uploaded automatically.
 
 ## Requirements
 
@@ -93,9 +135,28 @@ Please keep personal files and paths out of public issue reports.
 Run the source and security checks before building:
 
 ```powershell
-python -m unittest test_repository test_security
+python -m unittest test_repository test_security test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
 python test_updates.py
 ```
+
+With the app's dependencies already available, `python -m unittest
+test_product_ui` checks the compact layout, language switching and UI integration.
+Set `VHS_STUDIO_TEST_VIDEO` to an explicitly approved local test video to enable
+the optional real-media preview checks. They use temporary excerpts, preserve
+the source and clean up their media after running. No personal footage belongs
+in the repository or a public test fixture.
+
+The optional `check_review.py`, `check_feedback.py` and `check_preferences.py`
+integration scripts require that test video to be on the Desktop. They create
+short temporary excerpts, isolated settings and a private test login shortcut;
+they never install a real login-startup entry. The MCP tool registration and
+JSON interface are checked locally. The separate `--mcp-handshake` check may be
+skipped by a strict socket guard because Windows' async runtime uses a socketpair
+internally, even though the MCP transport itself is stdio.
+
+For strictly local testing, set `VHS_STUDIO_OFFLINE=1`. The launcher, dependency
+setup, component preparation and updater refuse downloads in this mode; already
+prepared components remain usable. No administrator access is needed.
 
 ## License and credits
 

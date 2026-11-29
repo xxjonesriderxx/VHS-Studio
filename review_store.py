@@ -125,7 +125,8 @@ def export(db, directory):
                 r=review or {}
                 csvrows.append([video,path,second,stamp,raw,*[r.get(k) for k in
                     ('id','decision','confirmed_date','boundary_second','uncertainty_second','provider','model','evidence','created')]])
-            scans=[dict(fps=fps,done=bool(done)) for fps,done in db.execute('SELECT fps,done FROM ocr_scans WHERE video=?',(video,))]
+            from ocr_profiles import scan_exports
+            scans=scan_exports(db,video)
             keys=[x[1] for x in db.execute('PRAGMA table_info(ocr_reviews)')]
             history=[dict(zip(keys,row)) for row in db.execute('SELECT * FROM ocr_reviews WHERE video=? ORDER BY id',(video,))]
             import re

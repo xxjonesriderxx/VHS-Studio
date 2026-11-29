@@ -44,13 +44,39 @@ configuration file. Clients that support only remote HTTP MCP cannot directly
 launch this local stdio server.
 
 Tools: `get_options`, `scan_folder`, `start_processing`, `get_job_status`,
-`read_job_logs`, `cancel_job`, `list_jobs`, `read_ocr`, `submit_ocr_review`. Tool descriptions and the
+`read_job_logs`, `cancel_job`, `pause_job`, `resume_job`, `list_jobs`, `read_ocr`, `submit_ocr_review`. Tool descriptions and the
 options JSON Schema are provided at runtime. Jobs persist under
-`%LOCALAPPDATA%\VHS Studio\jobs`. GUI jobs currently remain separate: they are
-not attachable or cancellable through these tools. Output/archive locks prevent
-overlapping publication to the same destination.
+`%LOCALAPPDATA%\VHS Studio\jobs`. GUI, API/MCP and login startup jobs share
+status, logs and cooperative controls with the GUI's Local jobs view.
+Output/archive locks prevent overlapping publication to the same destination.
+
+`pause_job(job_id)` finishes the current video before stopping. Wait until
+`running=false` and `completion.event="paused"`, then call `resume_job(job_id)`.
+The response contains a NEW job ID for the remaining files; completed videos
+are not repeated. Missing or changed sources require a new scan. Pause does not
+save an encoder position inside a video. `cancel_job` discards the active
+temporary output and preserves completed files; verified publication already
+in progress finishes safely.
 
 ## Resource modes and data safety
+
+`output_profile` is `restoration` (existing HEVC/10-bit/AAC output) or
+`compatible` (H.264/8-bit/AAC). Neither promises support on every player.
+Generated videos have a `.vhs.json` provenance sidecar. Existing-file and archive
+backup checks also apply to these sidecars.
+
+`ocr_profile: null` selects four corners, leaving the middle of the image out.
+New explicit profiles use `version: 2` and `mode: "corners"`, `"bands"` or
+`"custom"`. Corners accept `corners: {"w": 0.4, "h": 0.28}` (each 1–50%; 50% in both dimensions covers the full image);
+custom accepts a `region` rectangle of `x`, `y`, `w`, `h` fractions. The bands
+mode reads the top and bottom strips. Select `format`
+as `dmy`, `mdy` or `month_name` (English/German month names). `year_rule` defaults
+to null: two-digit years are not interpreted. Explicit `century1900` or
+`century2000` changes only two-digit years. No format or event date is guessed.
+Every profile and sampling rate has its own resumable scan progress in
+`ocr_profile_scans`; legacy version-1 scans retain their original bands/custom
+geometry and IDs and never count as completed corner scans. Raw observations
+remain unchanged and JSON exports include each scan's profile.
 
 CPU modes adapt to the detected machine. Gentle uses at most four physical
 cores and Idle priority; balanced leaves one physical core where possible;
@@ -71,7 +97,10 @@ Eine KI braucht entweder lokalen Programmzugriff oder einen kompatiblen
 MCP-Client. `--describe` erklärt Optionen und Ablauf direkt maschinenlesbar.
 `--api Anfrage.json Antwort.json` benötigt keinen MCP-Konfigurationseintrag.
 Eine laufende GUI wird als lokaler Hinweis vermerkt, aber nicht automatisch
-bei KI-Clients angemeldet. GUI-Läufe und API-/MCP-Läufe sind aktuell getrennt.
+bei KI-Clients angemeldet. GUI, API/MCP und Autostart teilen Laufstatus,
+Protokolle und Steuerung. `pause_job` beendet das aktuelle Video zuerst;
+`resume_job` startet offene Dateien als neuen Lauf, sobald der alte pausiert
+und beendet ist. Bei geänderten Quellen ist eine neue Prüfung erforderlich.
 Der Hintergrundmodus reduziert Konkurrenz, garantiert aber keine ruckelfreien
 Spiele. Bei GPU-intensiven Spielen die KI-Vergrößerung ausgeschaltet lassen.
 
@@ -120,7 +149,9 @@ the pair is not a single atomic unit. If CSV is open/locked, the response says
 saved=true, exports_updated=false: SQLite remains authoritative and the review
 is visible in the GUI. Copying a fresh review prompt regenerates exports again.
 The open Date findings tab reads SQLite every two seconds even without a running
-OCR worker, preserves selection and shows reviewed date, status, boundary and
-attribution. Double-click or Enter opens evidence and revision history. A plain
+OCR worker, preserves selection and shows reviewed dates and status. Time groups
+expand into individual observations; group headings cannot approve all members.
+Double-click or Enter opens frame evidence, boundaries, attribution and revision
+history. Human reviews use the same append-only store as API reviews. A plain
 chat without local tools cannot write files: it must return the request data and
 clearly state that nothing was saved. The GUI currently has no request importer.

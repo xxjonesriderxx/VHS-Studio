@@ -23,8 +23,10 @@ EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".mpg", ".mpeg", ".vob", ".mts", "
 EXCLUDED = archive_layout.EXCLUDED | {"_Autostart-Transfer", "$RECYCLE.BIN", "System Volume Information"}
 STAGE = re.compile(r" - (Original|Deinterlaced(?: QTGMC| BWDIF)?|OpenProteus)$", re.I)
 EVENTS = None
+JOB_EVENTS = None
 STOP_FILE = None
 OCR_RATE = 1.0
+OCR_PROFILE = None
 BACKGROUND_GPU = False
 
 def check_cancel():
@@ -33,8 +35,12 @@ def check_cancel():
 
 def emit(event, **values):
     if EVENTS:
-        EVENTS.write(json.dumps({"event": event, **values}, ensure_ascii=False) + "\n")
+        line = json.dumps({"event": event, **values}, ensure_ascii=False) + "\n"
+        EVENTS.write(line)
         EVENTS.flush()
+        if JOB_EVENTS:
+            JOB_EVENTS.write(line)
+            JOB_EVENTS.flush()
 
 def command(args, **kwargs):
     result = subprocess.run(list(map(str, args)), capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs)
@@ -111,8 +117,14 @@ def discover(cfg):
     jobs.sort(key=lambda j: (bool(j["replace"]), Path(j["path"]).stat().st_size if j["replace"] else j["name"]))
     return (jobs[:cfg["limit"]] if cfg["limit"] else jobs), errors
 
-def encode_options(comment=""):
-    args = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+def encode_options(comment="", profile=None):
+    profile = profile or "restoration"
+    if profile not in ("restoration", "compatible"):
+        raise ValueError("Unknown output profile.")
+    args = (["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+            if profile == "compatible" else
+            ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"])
+    args += [
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
     return args + (["-metadata", "comment=" + comment] if comment else [])
 
@@ -134,7 +146,7 @@ def run_encoder(args, seconds, label):
                 error.seek(0)
                 raise RuntimeError(error.read().decode(errors="replace")[-2500:])
 
-def qtgmc(source, target, info):
+def qtgmc(source, target, info, profile=None):
     native=runtime.activate_qtgmc()
     import vapoursynth as vs
     core = vs.core
@@ -164,7 +176,7 @@ def qtgmc(source, target, info):
     if "_Range" in props:
         colors.extend(["-color_range","tv" if props["_Range"]==vs.RANGE_LIMITED else "pc"])
     args = [str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-f", "yuv4mpegpipe", "-i", "pipe:0", "-i", str(source),
-            "-map", "0:v", "-map", "1:a?", "-vf", f"setsar={sar}", *colors, *encode_options("Deinterlacing: QTGMC (QTempGaussMC defaults)"), str(target)]
+            "-map", "0:v", "-map", "1:a?", "-vf", f"setsar={sar}", *colors, *encode_options("Deinterlacing: QTGMC (QTempGaussMC defaults)", profile), str(target)]
     with tempfile.TemporaryFile() as error:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
             try:
@@ -183,7 +195,7 @@ def qtgmc(source, target, info):
                     proc.wait()
                 raise
 
-def upscale(source, target, info):
+def upscale(source, target, info, profile=None):
     from inference_backend import load
     wrapped=load()
     video = info["video"]
@@ -199,7 +211,7 @@ def upscale(source, target, info):
     encoder_args = [str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-f", "rawvideo", "-pixel_format", "rgb24",
                     "-video_size", f"{width*2}x{height*2}", "-framerate", str(fps), "-i", "pipe:0", "-i", str(source),
                     "-map", "0:v", "-map", "1:a?", "-vf", "setsar=1",
-                    *encode_options(info["format"].get("tags",{}).get("comment","")), str(target)]
+                    *encode_options(info["format"].get("tags",{}).get("comment",""), profile), str(target)]
     with tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as decerr:
         with subprocess.Popen(decoder_args, stdout=subprocess.PIPE, stderr=decerr, creationflags=subprocess.CREATE_NO_WINDOW) as dec:
             with subprocess.Popen(encoder_args, stdin=subprocess.PIPE, stderr=err, creationflags=subprocess.CREATE_NO_WINDOW) as enc:
@@ -282,7 +294,7 @@ def publish(transfers, guards, logdir):
             backup.rename(target)
         raise
 
-async def ocr_scan(path, info, db):
+def ocr_scan(path, info, db):
     from datetime import date
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
     from winrt.windows.media.ocr import OcrEngine
@@ -295,13 +307,15 @@ async def ocr_scan(path, info, db):
     video = db.execute("SELECT id FROM ocr_videos WHERE path=? AND size=? AND mtime_ns=?",(str(path),size,mtime)).fetchone()[0]
     rate = OCR_RATE
     db.execute("CREATE TABLE IF NOT EXISTS ocr_scans(video INTEGER,fps REAL,next_sample INTEGER DEFAULT 0,done INTEGER DEFAULT 0,PRIMARY KEY(video,fps))")
-    db.execute("INSERT OR IGNORE INTO ocr_scans(video,fps) VALUES (?,?)",(video,rate))
-    start,done = db.execute("SELECT next_sample,done FROM ocr_scans WHERE video=? AND fps=?",(video,rate)).fetchone()
+    from ocr_options import normalize, parsed_dates
+    from ocr_profiles import state, advance, frame_filter
+    profile=normalize(OCR_PROFILE)
+    start,done = state(db,video,rate,profile)
     if done:
         return
     import math
-    pattern = re.compile(r"(?<!\d)(\d{1,2})[ .:/,-]+(\d{1,2})[ .:/,-]+((?:19|20)\d{2})(?!\d)")
-    frame_size = 900*412
+    filters,width,height=frame_filter(profile,rate)
+    frame_size = width*height
     total = math.ceil(info["seconds"]*rate)
     batch = max(1,int(10*rate))
     for sample in range(start,total,batch):
@@ -309,32 +323,31 @@ async def ocr_scan(path, info, db):
         count = min(batch,total-sample)
         second = sample/rate
         data = command([FFMPEG,"-v","error","-ss",second,"-i",path,"-filter_complex",
-                        f"fps={rate}:start_time=0,scale=900:676,format=gray,split[a][b];[a]crop=900:206:0:0[t];[b]crop=900:206:0:470[u];[t][u]vstack",
+                        filters,
                         "-frames:v",count,"-an","-pix_fmt","gray","-f","rawvideo","-"],timeout=120).stdout
         if len(data)%frame_size:
             raise ValueError("Unvollständiges OCR-Bild.")
         for i in range(0,len(data),frame_size):
             writer = DataWriter()
             writer.write_bytes(data[i:i+frame_size])
-            bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(),BitmapPixelFormat.GRAY8,900,412)
+            bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(),BitmapPixelFormat.GRAY8,width,height)
             try:
-                result = await engine.recognize_async(bitmap)
+                from windows_ocr import wait_result
+                result = wait_result(engine.recognize_async(bitmap), check_cancel=check_cancel)
                 for line in result.lines:
-                    for day,month,year in pattern.findall(line.text):
-                        try:
-                            value = date(int(year),int(month),int(day))
-                        except ValueError:
-                            continue
+                    for text_date in parsed_dates(line.text,profile):
+                        value = date.fromisoformat(text_date)
                         if value<=date.today():
                             timestamp = round((sample+i//frame_size)/rate,6)
                             db.execute("INSERT OR IGNORE INTO ocr_stamps VALUES (?,?,?,?)",(video,timestamp,value.isoformat(),line.text))
             finally:
                 bitmap.close()
-        db.execute("UPDATE ocr_scans SET next_sample=? WHERE video=? AND fps=?",(sample+count,video,rate))
+                writer.close()
+        advance(db,video,rate,profile,sample+count)
         db.execute("UPDATE ocr_videos SET next_second=? WHERE id=?",((sample+count)/rate,video))
         db.commit()
         emit("progress",progress=min(1,(sample+count)/total),label="OCR · Datumsstempel lesen")
-    db.execute("UPDATE ocr_scans SET done=1 WHERE video=? AND fps=?",(video,rate))
+    advance(db,video,rate,profile,total,done=True)
     db.execute("UPDATE ocr_videos SET done=1 WHERE id=?",(video,))
     db.commit()
 
@@ -353,6 +366,8 @@ def process_job(cfg,job,logdir,db):
         guards.append((path,identity(path)))
     relative = Path(job["relative"])
     stem = STAGE.sub("",path.stem)
+    profile = cfg.get("output_profile", "restoration")
+    encode_options(profile=profile)  # Validate before rendering or moving anything.
     with tempfile.TemporaryDirectory(prefix=".vhs-",dir=output) as directory:
         tmp, current, rendered = Path(directory),actual,[]
         emit("workspace",path=str(tmp))
@@ -361,23 +376,25 @@ def process_job(cfg,job,logdir,db):
             method = "QTGMC" if job["replace"] else cfg["method"]
             target = tmp/(stem+" - Deinterlaced.mp4")
             if info["interlaced"] and method=="QTGMC":
-                qtgmc(actual,target,info)
+                qtgmc(actual,target,info,profile)
             else:
                 filters = ["-vf","bwdif=mode=send_field:parity=auto:deint=all"] if info["interlaced"] else []
                 comment = "Deinterlacing: BWDIF (send_field)" if info["interlaced"] else ""
-                run_encoder(["-i",actual,"-map","0:v","-map","0:a?",*filters,*encode_options(comment),target],info["seconds"],"VHS · MP4 erstellen")
+                run_encoder(["-i",actual,"-map","0:v","-map","0:a?",*filters,*encode_options(comment,profile),target],info["seconds"],"VHS · MP4 erstellen")
             validate(info,target)
             rendered.append(("Deinterlaced",target))
             current = target
         if cfg["upscale"] and "OpenProteus" not in path.stem:
             target = tmp/(stem+" - OpenProteus.mp4")
             current_info = probe(current)
-            upscale(current,target,current_info)
+            upscale(current,target,current_info,profile)
             validate(current_info,target,2)
             rendered.append(("OpenProteus",target))
             current = target
         if rendered:
             transfers=[]
+            from archive_pass import document
+            source_hash = sha(actual)
             for index,(stage,prepared) in enumerate(rendered):
                 top = index==len(rendered)-1
                 dest = output/relative.parent/prepared.name
@@ -388,31 +405,64 @@ def process_job(cfg,job,logdir,db):
                     if job["replace"] and stage=="Deinterlaced" and top:
                         dest,backup=path,archive_layout.folder(output,'deinterlaced')/'_BWDIF'/relative
                 transfers.append((prepared,dest,backup))
+                pass_file = prepared.with_name(prepared.name + ".vhs.json")
+                pass_target = dest.with_name(dest.name + ".vhs.json")
+                pass_backup = backup.with_name(backup.name + ".vhs.json") if backup and pass_target.exists() else None
+                pass_config = dict(cfg, method=("QTGMC" if job["replace"] else cfg["method"]) if deint and info["interlaced"] else None,
+                                   upscale=stage=="OpenProteus")
+                pass_file.write_text(json.dumps(document(actual.name, source_hash, dest.name,
+                    sha(prepared), info, pass_config, stage), ensure_ascii=False, indent=2), encoding="utf8")
+                transfers.append((pass_file,pass_target,pass_backup))
             if cfg["archive"] and job["replace"] and len(rendered)>1:
                 transfers.append((path,archive_layout.folder(output,'deinterlaced')/'_BWDIF'/relative,None))
+                old_pass=path.with_name(path.name+".vhs.json")
+                if old_pass.is_file():
+                    old_target=archive_layout.folder(output,'deinterlaced')/'_BWDIF'/relative
+                    transfers.append((old_pass,old_target.with_name(old_target.name+".vhs.json"),None))
             if cfg["archive"] and not job["replace"]:
                 old_stage='deinterlaced' if 'Deinterlaced' in path.stem else 'originals'
                 transfers.append((path,archive_layout.folder(output,old_stage)/relative,None))
+                old_pass=path.with_name(path.name+".vhs.json")
+                if old_pass.is_file():
+                    old_target=archive_layout.folder(output,old_stage)/relative
+                    transfers.append((old_pass,old_target.with_name(old_target.name+".vhs.json"),None))
             check_cancel()
             emit("progress",progress=1,label="Prüfsumme und Ablage")
             hashes=[(dest,sha(prepared)) for prepared,dest,_ in transfers]
+            library=logdir/'VHS-Library.sqlite3'
+            metadata_moves=[]
+            if library.is_file():
+                import library_store
+                for prepared,dest,backup in transfers:
+                    if backup and dest.suffix.lower() in EXTENSIONS:
+                        metadata_moves.append((library_store.identity(dest),backup))
+                    if not prepared.resolve().is_relative_to(tmp.resolve()) and prepared.suffix.lower() in EXTENSIONS:
+                        metadata_moves.append((library_store.identity(prepared),dest))
             publish(transfers,guards,logdir)
             current=next(dest for prepared,dest,_ in transfers if prepared==current)
             for dest,checksum in hashes:
                 if sha(dest)!=checksum:
                     raise RuntimeError(f"Prüfsumme stimmt nicht: {dest}")
+            relocations=[]
+            for old_identity,new_path in metadata_moves:
+                try:
+                    relocations.append(library_store.relocate(library,old_identity,new_path))
+                except (OSError,sqlite3.Error,ValueError) as error:
+                    warning=f'Video saved; family card relocation needs attention: {error}'
+                    relocations.append(dict(relocated=False,error=str(error),old_identity=old_identity,new_path=str(new_path)))
+                    emit('warning',message=warning)
             db.execute("INSERT INTO runs VALUES (?,?,?,?,?)",(uuid.uuid4().hex,str(path),str(current),time.strftime("%Y-%m-%d %H:%M:%S"),
-                       json.dumps({"actions":job["action"],"files":[{"path":str(p),"sha256":h} for p,h in hashes]},ensure_ascii=False)))
+                       json.dumps({"actions":job["action"],"files":[{"path":str(p),"sha256":h} for p,h in hashes],"library_relocations":relocations},ensure_ascii=False)))
             db.commit()
         if cfg["ocr"]:
-            import asyncio
-            asyncio.run(ocr_scan(current,probe(current),db))
+            ocr_scan(current,probe(current),db)
     return str(current)
 
 def worker(config,event_file):
-    global EVENTS, STOP_FILE, OCR_RATE, BACKGROUND_GPU, FFMPEG, FFPROBE
+    global EVENTS, JOB_EVENTS, STOP_FILE, OCR_RATE, OCR_PROFILE, BACKGROUND_GPU, FFMPEG, FFPROBE
     import psutil
     EVENTS=open(event_file,"a",encoding="utf8",buffering=1)
+    JOB_EVENTS=None
     cfg=json.loads(Path(config).read_text("utf8"))
     def notify(title_de,title_en,body_de,body_en):
         if not cfg.get('scan_only') and cfg.get('notifications',True):
@@ -425,6 +475,11 @@ def worker(config,event_file):
     if OCR_RATE not in (.25,.5,1,2,4):
         raise ValueError("Ungültiges OCR-Raster.")
     try:
+        from ocr_options import normalize
+        OCR_PROFILE=normalize(cfg.get('ocr_profile'))
+        from local_jobs import register
+        record, JOB_EVENTS = register(config, event_file)
+        emit("registered",job_id=record["id"])
         notify('VHS Studio · Autostart gestartet' if cfg.get('startup') else 'VHS Studio · Restaurierung gestartet',
                'VHS Studio · Auto-start began' if cfg.get('startup') else 'VHS Studio · Restoration started',
                'Der geplante Videolauf wurde gestartet.','The scheduled video batch has started.')
@@ -469,9 +524,14 @@ def worker(config,event_file):
                 CREATE TABLE IF NOT EXISTS ocr_scans(video INTEGER,fps REAL,next_sample INTEGER DEFAULT 0,done INTEGER DEFAULT 0,PRIMARY KEY(video,fps));
                 """)
                 failed=0
+                paused=False
                 for index,job in enumerate(jobs):
                     if STOP_FILE.exists():
                         emit("cancelled")
+                        break
+                    if (Path(config).parent/"pause").exists():
+                        emit("paused",next_index=index,remaining=len(jobs)-index)
+                        paused=True
                         break
                     emit("job",index=index,total=len(jobs),name=job["name"])
                     try:
@@ -486,7 +546,11 @@ def worker(config,event_file):
                         emit("result",index=index,status="Fehler",detail=str(exc))
                 if cfg["ocr"]:
                     export_ocr(db,logdir)
-                if not STOP_FILE.exists():
+                if paused:
+                    notify('VHS Studio · Lauf pausiert','VHS Studio · Batch paused',
+                        'Fertiges Video abgelegt. Ausstehende Videos können fortgesetzt werden.',
+                        'Completed video saved. Remaining recordings can be resumed.')
+                elif not STOP_FILE.exists():
                     emit("done",total=len(jobs),failed=failed,output=str(output))
                     notify('VHS Studio · Lauf abgeschlossen','VHS Studio · Batch complete',
                         f'{len(jobs)-failed} erfolgreich, {failed} Fehler. Der geplante Lauf ist beendet.',
@@ -502,3 +566,6 @@ def worker(config,event_file):
     finally:
         EVENTS.close()
         EVENTS=None
+        if JOB_EVENTS:
+            JOB_EVENTS.close()
+            JOB_EVENTS=None

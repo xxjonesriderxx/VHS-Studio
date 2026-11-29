@@ -281,6 +281,8 @@ internal static class Launcher
 
     private static HttpWebResponse OpenRuntimeDownload(string url)
     {
+        if (Environment.GetEnvironmentVariable("VHS_STUDIO_OFFLINE") == "1")
+            throw new InvalidOperationException("Offline mode: Python runtime is not available locally. No download attempted.");
         Uri current = new Uri(url, UriKind.Absolute);
         for (int redirects = 0; redirects <= 8; redirects++)
         {

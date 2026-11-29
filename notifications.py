@@ -22,6 +22,8 @@ def register():
     shortcut.SetArguments(subprocess.list2cmdline(args))
     shortcut.SetWorkingDirectory(str(Path(target).parent))
     shortcut.SetDescription('VHS Studio restoration notifications')
+    from app_identity import icon_path
+    shortcut.SetIconLocation(str(icon_path()),0)
     store=shortcut.QueryInterface(propsys.IID_IPropertyStore)
     store.SetValue(pscon.PKEY_AppUserModel_ID,propsys.PROPVARIANTType(APP_ID,pythoncom.VT_LPWSTR))
     store.Commit()

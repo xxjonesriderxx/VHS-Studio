@@ -20,7 +20,11 @@ ok=false means failure. Paths are local absolute paths. No cloud upload.
 7. read_ocr(job_id,language='de'|'en'): JSON/CSV/SQLite paths and review prompt.
    OCR is a clue, not verified truth. Inspect original frames before proposing
    cuts. This app does not automatically split footage from OCR results.
-list_jobs(limit=20) lists persistent API/MCP jobs across server restarts.
+list_jobs(limit=20) lists persistent GUI, API/MCP and login startup jobs.
+pause_job(job_id) finishes the current video, then stops before the next one.
+After running=false and completion.event=paused, resume_job(job_id) creates
+a NEW job for the remaining videos. Changed or missing sources require a new
+scan. Pause does not checkpoint an encoder inside a video.
 submit_ocr_review(database,video_id,second,camera_date,expected_review_id,
 decision,provider,evidence,model=None,confirmed_date=None,boundary_second=None,
 uncertainty_second=None) appends a visual review and regenerates JSON/CSV.
@@ -30,8 +34,9 @@ model must be null. Boundaries refer to this video's timeline and require
 uncertainty in seconds. Preserve history; conflicting revisions are rejected.
 Export mode preserves sources; archive mode moves prior versions after
 verification. Never enable archive mode without authorization. Existing locks
-prevent concurrent writes to the same output/archive. GUI jobs are currently
-separate: API/MCP cannot cancel or attach to a running GUI job.
+prevent concurrent writes to the same output/archive. The GUI's Local jobs
+view and API/MCP share status, logs and cooperative pause/cancel controls.
+Cancellation keeps completed outputs; an in-flight verified publication finishes.
 CPU modes gentle/balanced/full/background adapt to detected physical cores.
 background uses Idle priority, up to 2 cores and paced GPU frame processing.
 GPU pacing inserts idle time, not a driver-enforced percentage or gaming FPS
@@ -71,7 +76,8 @@ def command_line():
 
 def register_instance():
     import psutil
-    folder = Path(os.environ.get('LOCALAPPDATA', Path.home()))/'VHS Studio'/'instances'
+    from preferences import state_dir
+    folder = state_dir()/'instances'
     folder.mkdir(parents=True, exist_ok=True)
     command = [os.environ.get('VHS_STUDIO_EXE',sys.executable)] if os.environ.get('VHS_STUDIO_BOOTSTRAP')=='1' else [sys.executable]
     if not getattr(sys, 'frozen', False) and os.environ.get('VHS_STUDIO_BOOTSTRAP')!='1':

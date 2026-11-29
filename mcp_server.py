@@ -13,7 +13,8 @@ from typing import Literal
 import uuid
 
 from app_version import VERSION
-JOBS=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"VHS Studio"/"jobs"
+import local_jobs
+JOBS=local_jobs.root()
 
 def reconnect_stdio():
     """Windowed PyInstaller executables still receive client pipe handles."""
@@ -48,10 +49,12 @@ def serve(request=None):
         model_config=ConfigDict(extra="forbid")
         deinterlace: bool=True
         method: Literal["QTGMC","BWDIF"]="QTGMC"
+        output_profile: Literal["restoration","compatible"]="restoration"
         replace: bool=False
         upscale: bool=False
         ocr: bool=False
         ocr_rate: Literal[0.25,0.5,1.0,2.0,4.0]=1.0
+        ocr_profile: dict | None=Field(default=None,description="Null selects the four-corner default. New profiles use version=2 and mode=corners/bands/custom; corners has w/h fractions 0.01..0.5, custom has region x/y/w/h fractions. Format=dmy/mdy/month_name; year_rule=null/century1900/century2000. Explicit legacy version=1 profiles retain their old geometry. Two-digit years require an explicit rule.")
         recursive: bool=True
         limit: int=Field(default=2,ge=0)
         cpu_mode: Literal["gentle","balanced","full","background"]="gentle"
@@ -83,6 +86,7 @@ def serve(request=None):
         return result
 
     def launch(cfg,kind):
+        cfg.setdefault("origin", "api")
         job_id=uuid.uuid4().hex
         folder=JOBS/job_id
         folder.mkdir(parents=True)
@@ -96,7 +100,7 @@ def serve(request=None):
         env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT="1")
         with (folder/"diagnostic.log").open("wb") as handle:
             proc=subprocess.Popen(args,stdout=handle,stderr=handle,creationflags=subprocess.CREATE_NO_WINDOW,env=env)
-        record=dict(id=job_id,kind=kind,pid=proc.pid,process_time=psutil.Process(proc.pid).create_time(),created=time.time(),source=cfg["source"],output=cfg["output"])
+        record=dict(id=job_id,kind=kind,pid=proc.pid,process_time=psutil.Process(proc.pid).create_time(),created=time.time(),source=cfg["source"],output=cfg["output"],origin="autostart" if cfg.get("startup") else cfg["origin"],control_folder=str(folder.resolve()))
         (folder/"job.json").write_text(json.dumps(record),encoding="utf8")
         return record
 
@@ -111,6 +115,8 @@ def serve(request=None):
     def scan_folder(source: str,output: str,options: dict | None=None) -> dict:
         """Start a read-only asynchronous source scan. Poll get_job_status for its plan."""
         settings=Options.model_validate(options or {}).model_dump(exclude_none=True)
+        from ocr_options import normalize
+        settings['ocr_profile']=normalize(settings.get('ocr_profile'))
         src=Path(source).expanduser().resolve()
         dst=Path(output).expanduser().resolve()
         if not src.is_dir():
@@ -141,18 +147,7 @@ def serve(request=None):
     @mcp.tool()
     def get_job_status(job_id: str) -> dict:
         """Read live status, progress, per-video results and the scan plan, without UI automation."""
-        folder=location(job_id)
-        record=json.loads((folder/"job.json").read_text("utf8"))
-        data=events(folder)
-        try:
-            proc=psutil.Process(record["pid"])
-            running=abs(proc.create_time()-record["process_time"])<.01 and proc.is_running()
-        except psutil.NoSuchProcess:
-            running=False
-        ending=next((e for e in reversed(data) if e["event"] in ("done","fatal","cancelled","plan")),None)
-        return dict(**record,running=running,last=data[-1] if data else None,completion=ending,
-                    results=[e for e in data if e["event"]=="result"],
-                    progress=next((e for e in reversed(data) if e["event"]=="progress"),None))
+        return local_jobs.status(job_id)
 
     @mcp.tool()
     def read_job_logs(job_id: str,cursor: int=0,limit: int=100) -> dict:
@@ -166,17 +161,23 @@ def serve(request=None):
     @mcp.tool()
     def cancel_job(job_id: str) -> dict:
         """Request cooperative cancellation. In-flight verified file publication finishes safely."""
-        folder=location(job_id)
-        (folder/"stop").touch()
+        local_jobs.signal(job_id,"stop")
         return dict(job_id=job_id,cancellation_requested=True)
+
+    @mcp.tool()
+    def pause_job(job_id: str) -> dict:
+        """Finish the current video, then pause before the next file. Use resume_job after running=false and completion.event=paused."""
+        return local_jobs.signal(job_id,"pause")
+
+    @mcp.tool()
+    def resume_job(job_id: str) -> dict:
+        """Resume remaining files of a stopped paused batch as a NEW processing job. Completed videos are not repeated. Does not resume inside an encoder."""
+        return launch(local_jobs.resume_config(job_id),"processing")
 
     @mcp.tool()
     def list_jobs(limit: int=20) -> list[dict]:
         """List recent local scan and processing jobs."""
-        if not JOBS.exists():
-            return []
-        paths=sorted(JOBS.glob("*/job.json"),key=lambda p:p.stat().st_mtime,reverse=True)[:max(1,min(limit,100))]
-        return [json.loads(p.read_text("utf8")) for p in paths]
+        return local_jobs.list_recent(limit)
 
     @mcp.tool()
     def submit_ocr_review(database: str, video_id: int, second: float, camera_date: str,
@@ -203,7 +204,7 @@ def serve(request=None):
 
     if request is not None:
         tools = {fn.__name__: fn for fn in (get_options, scan_folder, start_processing,
-            get_job_status, read_job_logs, cancel_job, list_jobs, read_ocr, submit_ocr_review)}
+            get_job_status, read_job_logs, cancel_job, pause_job, resume_job, list_jobs, read_ocr, submit_ocr_review)}
         if request.get('tool') not in tools:
             raise ValueError('Unknown tool; call get_options and read --describe.')
         return tools[request['tool']](**request.get('arguments', {}))

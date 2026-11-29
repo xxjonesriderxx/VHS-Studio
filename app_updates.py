@@ -36,6 +36,8 @@ def opener():
     return build_opener(HTTPSHandler(context=ssl.create_default_context()),CheckedRedirect(HOSTS))
 
 def latest():
+    if os.environ.get('VHS_STUDIO_OFFLINE') == '1':
+        return None
     url=f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
     try:
         with opener().open(Request(url,headers={'User-Agent':'VHS-Studio','Accept':'application/vnd.github+json'}),timeout=10) as response:
@@ -57,6 +59,8 @@ def latest():
     return dict(version=number,url=asset['browser_download_url'],sha256=checksum,size=asset['size'])
 
 def stage(info, progress=None):
+    if os.environ.get('VHS_STUDIO_OFFLINE') == '1':
+        raise RuntimeError('Offline mode: application updates are disabled.')
     root=Path(os.environ.get('LOCALAPPDATA',Path.home()))/'VHS Studio'/'updates'/info['version']
     root.mkdir(parents=True,exist_ok=True)
     target=root/f"VHS-Studio-{info['version']}.exe"

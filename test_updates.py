@@ -41,7 +41,7 @@ class Opener:
         return Response(json.dumps(release).encode() if 'api.github.com' in request.full_url else blob)
 with tempfile.TemporaryDirectory(prefix='VHS-update-check-') as folder:
     root=Path(folder)
-    with patch.dict(os.environ,{'LOCALAPPDATA':str(root)}),patch.object(updates,'opener',return_value=Opener()):
+    with patch.dict(os.environ,{'LOCALAPPDATA':str(root),'VHS_STUDIO_OFFLINE':'0'}),patch.object(updates,'opener',return_value=Opener()):
         info=updates.latest();assert info['version']==future_version
         staged=updates.stage(info);assert staged.read_bytes()==blob
         original=root/'original.exe';original.write_bytes(b'ORIGINAL DUMMY')
@@ -68,4 +68,12 @@ with tempfile.TemporaryDirectory(prefix='VHS-update-check-') as folder:
             raise AssertionError('Checksum mismatch accepted')
         except ValueError:
             pass
+with patch.dict(os.environ,{'VHS_STUDIO_OFFLINE':'1'}),patch.object(updates,'opener') as network:
+    assert updates.latest() is None
+    try:
+        updates.stage({})
+        raise AssertionError('Offline mode attempted an update')
+    except RuntimeError:
+        pass
+    network.assert_not_called()
 print('PASS: date versions, GitHub release selection, verified staging, replacement and rollback; bad checksums rejected')

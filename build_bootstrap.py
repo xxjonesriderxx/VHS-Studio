@@ -17,7 +17,10 @@ SOURCE_FILES = (
     "app.py", "app_updates.py", "app_version.py", "archive_layout.py", "automation.py",
     "bootstrap_setup.py", "engine.py", "i18n.py", "inference_backend.py", "mcp_server.py", "notifications.py",
     "preferences.py", "qtgmc_limit.py", "review.py", "review_store.py",
-    "runtime_components.py", "ui_icons.py",
+    "runtime_components.py", "ui_icons.py", "archive_pass.py", "local_jobs.py", "local_jobs_ui.py",
+    "preview.py", "preview_ui.py", "preflight.py", "findings.py", "library_store.py", "review_frames.py", "review_ui.py",
+    "ocr_options.py", "ocr_options_ui.py", "ocr_profiles.py", "windows_ocr.py", "ui_lifecycle.py",
+    "ui_controls.py", "ui_guidance.py", "app_identity.py", "icon.py",
     "bootstrap-lock.json", "bootstrap-requirements.txt", "runtime-manifest.json",
     "LICENSE", "README.md", "AI-CONTROL.md", "THIRD-PARTY-NOTICES.md",
 )

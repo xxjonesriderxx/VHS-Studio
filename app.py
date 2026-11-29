@@ -43,10 +43,23 @@ if '--worker' in sys.argv:
     except BaseException:
         sys.exit(1)
     sys.exit(0)
+if '--preview-worker' in sys.argv:
+    from preview import worker_main
+    worker_main(sys.argv[sys.argv.index('--preview-worker') + 1])
+    sys.exit(0)
 font = HERE / 'fonts/Inter.ttf'
 if font.is_file():
     ctypes.windll.gdi32.AddFontResourceExW(str(font), 16, 0)
 import customtkinter as ctk
+from customtkinter.windows.widgets.core_rendering import DrawEngine
+from customtkinter.windows.widgets.theme import ThemeManager
+# Use the library's font-independent renderer. Selection outlines must remain
+# visible when Windows cannot register the optional shapes font.
+DrawEngine.preferred_drawing_method='polygon_shapes'
+ThemeManager.theme['CTkCheckBox'].update(corner_radius=3,border_width=2,
+    border_color='#aabdc9',checkbox_width=20,checkbox_height=20)
+from ui_controls import MethodChoice
+from ui_guidance import Guidance
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 from PIL import Image
@@ -56,6 +69,7 @@ from contextlib import closing
 from i18n import translate, TOOLTIPS, HELP_EN, HELP_DE, OCR_PURPOSE
 from review import review_prompt
 from ui_icons import icon
+from ui_lifecycle import protect_window
 import preferences
 import archive_layout
 from app_version import VERSION
@@ -102,7 +116,7 @@ class Tooltip:
         self.pending = None
         if self.window or not self.widget.winfo_exists():
             return
-        self.window = ctk.CTkToplevel(self.widget)
+        self.window = protect_window(ctk.CTkToplevel(self.widget))
         self.window.overrideredirect(True)
         self.window.attributes('-topmost', True)
         label = ctk.CTkLabel(self.window, text=self.text, wraplength=360, justify='left', font=('Inter', 12), text_color=TEXT, fg_color=EDGE, corner_radius=7)
@@ -115,14 +129,17 @@ class Tooltip:
 class Studio(ctk.CTk):
 
     def __init__(self):
+        from app_identity import initialize,install
+        initialize()
         super().__init__()
+        self.app_icon_path=install(self)
         self.saved_settings = preferences.load()
         if not isinstance(self.saved_settings, dict):
             self.saved_settings = {}
         self.language = self.saved_settings.get('language', 'de')
         self.title(self.t('VHS Studio · Familienaufnahmen aufbereiten'))
-        self.geometry('1180x940')
-        self.minsize(1080, 900)
+        self.geometry('1120x780')
+        self.minsize(980, 620)
         self.configure(fg_color=BG)
         self.proc = None
         self.plan = []
@@ -136,6 +153,11 @@ class Studio(ctk.CTk):
         self.jobs_done = 0
         self.finished = False
         self.last_stamps_refresh = 0
+        self.active_job_id = None
+        self.preview_dialog = None
+        self.run_warnings = []
+        self.ocr_profile = self.saved_settings.get('ocr_profile')
+        self.guidance = Guidance(self,self.saved_settings)
         self._build()
         self.restore_settings(self.saved_settings)
         self.sync_controls()
@@ -147,6 +169,7 @@ class Studio(ctk.CTk):
         self.update_result = None
         self.update_info = None
         self.after(2500, self.start_update_check)
+        self.after(700, lambda:self.guidance.show('welcome'))
         if '--screenshot-test' in sys.argv:
             self.after(1500, self.test_ready)
 
@@ -158,9 +181,9 @@ class Studio(ctk.CTk):
 
     def _build(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(1, weight=1)
         header = ctk.CTkFrame(self, fg_color='transparent')
-        header.grid(row=0, column=0, sticky='ew', padx=30, pady=(23, 17))
+        header.grid(row=0, column=0, sticky='ew', padx=24, pady=(16, 9))
         header.grid_columnconfigure(1, weight=1)
         cassette = tk.Canvas(header, width=51, height=39, bg=BG, highlightthickness=0)
         cassette.grid(row=0, column=0, rowspan=2, padx=(0, 15))
@@ -191,8 +214,12 @@ class Studio(ctk.CTk):
         self.flag = ctk.CTkImage(light_image=flag_image, dark_image=flag_image, size=(28, 18))
         self.language_button = ctk.CTkButton(actions, text='DE' if self.language == 'de' else 'EN', image=self.flag, width=105, height=34, fg_color=PANEL, hover_color=EDGE, command=self.switch_language)
         self.language_button.grid(row=0, column=1, pady=(0, 8))
-        paths = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=12)
-        paths.grid(row=1, column=0, sticky='ew', padx=30, pady=(0, 16))
+        self.body = ctk.CTkScrollableFrame(self, fg_color=BG, corner_radius=0)
+        self.body.grid(row=1, column=0, sticky='nsew', padx=(16, 8))
+        self.body.grid_columnconfigure(0, weight=1)
+        self.label(self.body, '1 · Aufnahmen und Ziel wählen', 15, weight='bold').grid(row=0, column=0, sticky='w', padx=8, pady=(4, 8))
+        paths = ctk.CTkFrame(self.body, fg_color=PANEL, corner_radius=12)
+        paths.grid(row=1, column=0, sticky='ew', padx=8, pady=(0, 12))
         paths.grid_columnconfigure(1, weight=1)
         self.label(paths, self.t('Aufnahmen'), 14, weight='bold').grid(row=0, column=0, padx=18, pady=(16, 8), sticky='w')
         self.source = ctk.CTkEntry(paths, height=37, placeholder_text=self.t('Ordner mit digitalisierten VHS-Aufnahmen auswählen'), fg_color=BG, border_color=EDGE)
@@ -216,8 +243,9 @@ class Studio(ctk.CTk):
         self.mode_hint.grid(row=4, column=1, columnspan=2, sticky='w', pady=(0, 12))
         self.autostart_button = ctk.CTkButton(paths, text=self.t('Autostart einrichten'), width=160, height=30, fg_color=EDGE, command=self.show_autostart)
         self.autostart_button.grid(row=3, column=2, sticky='e', padx=16, pady=(0, 8))
-        controls = ctk.CTkFrame(self, fg_color='transparent')
-        controls.grid(row=2, column=0, sticky='ew', padx=30, pady=(0, 16))
+        self.label(self.body, '2 · Aufbereitung auswählen', 15, weight='bold').grid(row=2, column=0, sticky='w', padx=8, pady=(2, 8))
+        controls = ctk.CTkFrame(self.body, fg_color='transparent')
+        controls.grid(row=3, column=0, sticky='ew', padx=8, pady=(0, 12))
         for col in range(3):
             controls.grid_columnconfigure(col, weight=1, uniform='cards')
         cards = []
@@ -230,12 +258,12 @@ class Studio(ctk.CTk):
         self.deint.select()
         self.deint.grid(row=0, column=0, padx=17, pady=(18, 8), sticky='w')
         self.label(cards[0], self.t('Ruhigere Bewegung, weniger Kammstreifen'), 12, MUTED).grid(row=1, column=0, sticky='w', padx=17)
-        self.method = ctk.CTkSegmentedButton(cards[0], values=['QTGMC', 'BWDIF'], selected_color='#356e64', command=lambda _: self.invalidate())
+        self.method = MethodChoice(cards[0], values=['QTGMC', 'BWDIF'], command=lambda _: self.invalidate())
         self.method.set('QTGMC')
         self.method.grid(row=2, column=0, sticky='ew', padx=17, pady=12)
-        self.replace = ctk.CTkCheckBox(cards[0], text=self.t('Alte BWDIF-Fassungen auf QTGMC erneuern'), font=('Inter', 11), checkbox_width=17, checkbox_height=17, fg_color=ACCENT, checkmark_color=BG, command=self.invalidate)
+        self.replace = ctk.CTkCheckBox(cards[0], text=self.t('BWDIF-Fassungen erneuern'), font=('Inter', 11), checkbox_width=17, checkbox_height=17, fg_color=ACCENT, checkmark_color=BG, command=self.invalidate)
         self.replace.grid(row=3, column=0, sticky='w', padx=17, pady=(0, 17))
-        self.upscale = ctk.CTkSwitch(cards[1], text=self.t('Details vergrößern'), font=('Inter', 15, 'bold'), progress_color=ACCENT, command=self.invalidate)
+        self.upscale = ctk.CTkSwitch(cards[1], text=self.t('Details vergrößern'), font=('Inter', 14, 'bold'), progress_color=ACCENT, command=self.invalidate)
         self.upscale.grid(row=0, column=0, padx=17, pady=(18, 8), sticky='w')
         self.label(cards[1], self.t('OpenProteus · zweifache Bildgröße'), 12, MUTED).grid(row=1, column=0, sticky='w', padx=17)
         self.label(cards[1], self.t('Modell nachladen · nichtkommerziell'), 13).grid(row=2, column=0, padx=17, pady=14, sticky='w')
@@ -250,10 +278,13 @@ class Studio(ctk.CTk):
         self.rate.set(2)
         self.rate.grid(row=3, column=0, sticky='ew', padx=17, pady=(0, 8))
         self.label(cards[2], self.t('Nur Fundstellen · kein automatischer Schnitt.'), 11, MUTED).grid(row=4, column=0, padx=17, pady=(0, 12), sticky='w')
-        center = ctk.CTkFrame(self, fg_color=PANEL, corner_radius=12)
-        center.grid(row=3, column=0, sticky='nsew', padx=30)
+        self.ocr_options_button = ctk.CTkButton(cards[2], text=self.t('Kamera-OCR einstellen …'), height=30, fg_color=EDGE, command=self.show_ocr_options)
+        self.ocr_options_button.grid(row=5, column=0, padx=17, pady=(0, 12), sticky='ew')
+        self.label(self.body, '3 · Prüfen, ausprobieren und starten', 15, weight='bold').grid(row=4, column=0, sticky='w', padx=8, pady=(2, 8))
+        center = ctk.CTkFrame(self.body, fg_color=PANEL, corner_radius=12)
+        center.grid(row=5, column=0, sticky='nsew', padx=8, pady=(0, 8))
         center.grid_columnconfigure(0, weight=1)
-        center.grid_rowconfigure(1, weight=1)
+        center.grid_rowconfigure(2, weight=1)
         bar = ctk.CTkFrame(center, fg_color='transparent')
         bar.grid(row=0, column=0, sticky='ew', padx=17, pady=(12, 7))
         bar.grid_columnconfigure(0, weight=1)
@@ -270,19 +301,31 @@ class Studio(ctk.CTk):
         self.cpu.set(self.t('Schonend'))
         self.label(bar,self.t('Ressourcen'),12,MUTED).grid(row=0,column=4,padx=(0,8))
         self.cpu.grid(row=0, column=5)
+        tools = ctk.CTkFrame(center, fg_color='transparent')
+        tools.grid(row=1, column=0, sticky='ew', padx=17, pady=(0, 8))
+        self.preview_button = ctk.CTkButton(tools, text=self.t('Kurz ausprobieren'), width=145, height=32, fg_color=EDGE, command=self.show_preview)
+        self.preview_button.pack(side='left', padx=(0, 8))
+        self.plan_button = ctk.CTkButton(tools, text=self.t('Arbeitszettel'), width=130, height=32, fg_color=EDGE, command=self.show_preflight)
+        self.plan_button.pack(side='left', padx=(0, 8))
+        ctk.CTkButton(tools, text=self.t('Komponenten'), width=120, height=32, fg_color=EDGE, command=self.show_components).pack(side='left', padx=(0, 8))
+        ctk.CTkButton(tools, text=self.t('Läufe'), width=85, height=32, fg_color=EDGE, command=self.show_jobs).pack(side='left')
+        self.output_profile = ctk.CTkOptionMenu(tools, values=[self.t('HEVC · 10 Bit'), self.t('H.264 · kompatibel')], width=175, height=32, fg_color=EDGE, button_color=EDGE, command=lambda _: self.invalidate())
+        self.output_profile.set(self.t('HEVC · 10 Bit'))
+        self.output_profile.pack(side='right')
         self.tabs = ctk.CTkTabview(center, fg_color=BG, anchor='nw',
             segmented_button_fg_color=PANEL, segmented_button_unselected_color=PANEL,
             segmented_button_unselected_hover_color=EDGE,
             segmented_button_selected_color='#315a52',
             segmented_button_selected_hover_color='#3b7065',
-            text_color=TEXT, corner_radius=9, height=135)
+            text_color=TEXT, corner_radius=9, height=370)
         self.tabs._segmented_button.configure(font=('Inter', 13, 'bold'), height=36, corner_radius=7, border_width=5, dynamic_resizing=False)
-        self.tabs.grid(row=1, column=0, sticky='nsew', padx=14, pady=(0, 13))
+        self.tabs.grid(row=2, column=0, sticky='nsew', padx=14, pady=(0, 13))
         queue_tab = self.tabs.add(self.t('Dateien'))
         log_tab = self.tabs.add(self.t('Protokoll'))
         stamps = self.tabs.add(self.t('Datumsfunde'))
+        tape = self.tabs.add(self.t('Aufnahme-Notizen'))
         self.tabs._segmented_button.grid_configure(sticky='ew')
-        self.tabs.configure(command=lambda: self.load_stamps(notify=False))
+        self.tabs.configure(command=self.tab_changed)
         stamps.grid_columnconfigure(0, weight=1)
         stamps.grid_rowconfigure(0, weight=1)
         queue_tab.grid_columnconfigure(0, weight=1)
@@ -298,34 +341,26 @@ class Studio(ctk.CTk):
             self.tree.heading(key, text=title, anchor='w')
             self.tree.column(key, width=width, minwidth=65, stretch=key in ('name', 'action'))
         self.tree.grid(row=0, column=0, sticky='nsew')
+        horizontal = ctk.CTkScrollbar(queue_tab, orientation='horizontal', command=self.tree.xview)
+        horizontal.grid(row=1, column=0, sticky='ew')
+        self.tree.configure(xscrollcommand=horizontal.set)
         self.empty_queue=self.label(queue_tab,self.t('Noch keine Dateien geprüft.\nQuelle wählen und »Dateien prüfen« starten.'),13,MUTED,justify='center')
         self.empty_queue.place(relx=.5,rely=.55,anchor='center')
-        self.stamp_rows = {}
-        self.stamps = ttk.Treeview(stamps, columns=('name', 'time', 'date', 'confirmed', 'boundary', 'review', 'reviewer'), show='headings', style='VHS.Treeview', height=4)
-        for key, title, width in [('name', self.t('Aufnahme'), 230), ('time', 'Position', 80), ('date', self.t('OCR-Datum'), 100), ('confirmed', self.t('Geprüftes Datum'), 110), ('boundary', self.t('Grenze (s)'), 90), ('review', self.t('Prüfstatus'), 100), ('reviewer', self.t('Prüfer / Modell'), 200)]:
-            self.stamps.heading(key, text=title, anchor='w')
-            self.stamps.column(key, width=width, minwidth=65, stretch=key in ('name', 'reviewer'))
-        self.stamps.tag_configure('verified',foreground=ACCENT)
-        self.stamps.tag_configure('corrected',foreground=ACCENT)
-        self.stamps.tag_configure('uncertain',foreground='#e4bc77')
-        self.stamps.tag_configure('rejected',foreground=MUTED)
-        self.stamps.bind('<Double-1>',lambda e:self.show_finding())
-        self.stamps.bind('<Return>',lambda e:self.show_finding())
-        self.stamps.grid(row=0, column=0, sticky='nsew')
-        self.empty_stamps=self.label(stamps,self.t('Noch keine Datumsfunde.\nOCR aktivieren und einen Lauf starten.'),13,MUTED,justify='center')
-        self.empty_stamps.place(relx=.5,rely=.4,anchor='center')
-        stamp_scroll = ctk.CTkScrollbar(stamps, command=self.stamps.yview)
-        stamp_scroll.grid(row=0, column=1, sticky='ns')
-        self.stamps.configure(yscrollcommand=stamp_scroll.set)
+        from review_ui import ReviewWorkspace, TapeCard
+        self.review_workspace = ReviewWorkspace(stamps, self.language,
+            output_getter=self.review_output, on_saved=lambda: self.load_stamps(False))
+        self.review_workspace.grid(row=0, column=0, sticky='nsew')
+        tape.grid_columnconfigure(0, weight=1)
+        tape.grid_rowconfigure(0, weight=1)
+        self.tape_card = TapeCard(tape, self.language, output_getter=self.review_output,
+            video_getter=lambda: [job['input'] for job in self.plan])
+        self.tape_card.grid(row=0, column=0, sticky='nsew')
         exportbar = ctk.CTkFrame(stamps, fg_color='transparent')
-        exportbar.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(9, 0))
-        exportbar.grid_columnconfigure(0, weight=1)
-        self.copy_notice = self.label(exportbar, self.t('Doppelklick: Prüfdetails · Prüferangaben sind Selbstauskünfte.'), 11, MUTED)
-        self.copy_notice.grid(row=0, column=0, sticky='w')
+        exportbar.grid(row=1, column=0, sticky='ew', pady=(9, 0))
         self.copy_data_button = ctk.CTkButton(exportbar, text=self.t('Funddaten kopieren'), width=145, height=30, fg_color=EDGE, command=lambda: self.copy_ocr(False))
-        self.copy_data_button.grid(row=0, column=1, padx=(8, 8))
+        self.copy_data_button.pack(side='left', padx=(0, 8))
         self.copy_prompt_button = ctk.CTkButton(exportbar, text=self.t('KI-Prüfauftrag kopieren'), width=175, height=30, fg_color=EDGE, command=lambda: self.copy_ocr(True))
-        self.copy_prompt_button.grid(row=0, column=2)
+        self.copy_prompt_button.pack(side='left')
         scroll = ctk.CTkScrollbar(queue_tab, command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky='ns')
         self.tree.configure(yscrollcommand=scroll.set)
@@ -333,11 +368,11 @@ class Studio(ctk.CTk):
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
         footer = ctk.CTkFrame(self, fg_color='transparent')
-        footer.grid(row=4, column=0, sticky='ew', padx=30, pady=(15, 20))
+        footer.grid(row=2, column=0, sticky='ew', padx=24, pady=(10, 12))
         footer.grid_columnconfigure(0, weight=1)
-        self.status = self.label(footer, self.t('Quelle wählen und Dateien prüfen.'), 14)
+        self.status = self.label(footer, self.t('Quelle wählen und Dateien prüfen.'), 14, wraplength=520, justify='left')
         self.status.grid(row=0, column=0, sticky='w')
-        self.detail = self.label(footer, self.t('QTGMC und FFmpeg sind enthalten. Ergebnisse werden vor der Ablage geprüft.'), 11, MUTED)
+        self.detail = self.label(footer, self.t('Benötigte Komponenten werden bei erster Nutzung geprüft. Quellen bleiben beim Export erhalten.'), 11, MUTED, wraplength=520, justify='left')
         self.detail.grid(row=1, column=0, sticky='w', pady=(3, 8))
         self.progress = ctk.CTkProgressBar(footer, height=6, progress_color=ACCENT, fg_color=EDGE)
         self.progress.set(0)
@@ -354,7 +389,9 @@ class Studio(ctk.CTk):
         self.start_button.grid(row=0, column=1)
         self.stop_button = ctk.CTkButton(buttons, text=self.t('Abbrechen'), width=100, height=30, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.stop, state='disabled')
         self.stop_button.grid(row=1, column=1, sticky='e', pady=(5, 0))
-        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.cpu, self.rate, self.language_button, self.autostart_button,self.notifications]
+        self.pause_button = ctk.CTkButton(buttons, text=self.t('Nach Video pausieren'), width=160, height=30, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
+        self.pause_button.grid(row=1, column=0, sticky='w', pady=(5, 0))
+        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.cpu, self.rate, self.language_button, self.autostart_button,self.notifications,self.output_profile,self.ocr_options_button]
         self.version_label = self.label(header, f'v{VERSION} · MIT', 11, MUTED)
         self.version_label.grid(row=2, column=1, sticky='w', pady=(3, 0))
         self.mcp_button = ctk.CTkButton(actions, text='KI / MCP' if self.language == 'de' else 'AI / MCP', image=self.ai_icon, width=105, height=34, fg_color=PANEL, hover_color=EDGE, command=self.show_mcp)
@@ -375,7 +412,27 @@ class Studio(ctk.CTk):
             self.tooltips.append(Tooltip(widget, TOOLTIPS[key][0 if self.language == 'de' else 1]))
         self.tooltips.append(Tooltip(self.language_button, 'Switch to English' if self.language == 'de' else 'Zu Deutsch wechseln'))
         self.tooltips.append(Tooltip(self.mcp_button, 'Direkte KI-Steuerung über MCP' if self.language == 'de' else 'Direct AI control through MCP'))
+        self.tooltips.append(Tooltip(self.output_profile,self.t('HEVC ist H.265. Die 10-Bit-Ausgabe speichert feinere Helligkeitsabstufungen. H.264 ist auf älteren Geräten oft leichter abspielbar.')))
+        self.bind_all('<FocusIn>', self.ensure_focus_visible, add='+')
         self.after(50, lambda: self.focus_force())
+
+    def ensure_focus_visible(self, event):
+        """Keyboard navigation scrolls focused controls into the visible body."""
+        widget = event.widget
+        parent = widget
+        while parent is not None and parent is not self.body:
+            parent = getattr(parent, 'master', None)
+        if parent is None:
+            return
+        canvas = self.body._parent_canvas
+        bounds = canvas.bbox('all')
+        if not bounds or bounds[3] <= 0:
+            return
+        y = widget.winfo_rooty()-canvas.winfo_rooty()
+        bottom = y+widget.winfo_height()
+        delta = y-10 if y < 10 else bottom-canvas.winfo_height()+10 if bottom > canvas.winfo_height()-10 else 0
+        if delta:
+            canvas.yview_moveto(canvas.yview()[0]+delta/bounds[3])
 
     def write(self, text):
         self.log.configure(state='normal')
@@ -393,17 +450,110 @@ class Studio(ctk.CTk):
 
     def sync_controls(self):
         busy=bool(self.proc)
+        self.preview_button.configure(state='normal' if self.plan and not busy else 'disabled')
+        self.plan_button.configure(state='normal' if self.plan and not busy else 'disabled')
         self.method.configure(state='normal' if not busy and self.deint.get() else 'disabled')
         on=bool(self.ocr.get())
         self.rate.configure(state='normal' if on and not busy else 'disabled',
             button_color=ACCENT if on else '#53616a', progress_color=ACCENT if on else EDGE)
         self.rate_label.configure(text_color=TEXT if on else MUTED)
         self.start_button.configure(fg_color=ACCENT if self.start_button.cget('state')=='normal' else EDGE)
-        for tree, label, y in ((self.tree,self.empty_queue,.55),(self.stamps,self.empty_stamps,.4)):
+        for tree, label, y in ((self.tree,self.empty_queue,.55),):
             if tree.get_children():
                 label.place_forget()
             elif not label.place_info():
                 label.place(relx=.5,rely=y,anchor='center')
+
+    def text_dialog(self, title, text):
+        dialog = protect_window(ctk.CTkToplevel(self))
+        dialog.title(title)
+        dialog.geometry('880x630')
+        dialog.minsize(660, 420)
+        dialog.transient(self)
+        box = ctk.CTkTextbox(dialog, wrap='word', font=('Inter', 13), fg_color=PANEL, text_color=TEXT)
+        box.pack(fill='both', expand=True, padx=20, pady=20)
+        box.insert('1.0', text)
+        box.configure(state='disabled')
+
+    def show_preflight(self):
+        if not self.plan or self.proc:
+            return
+        from preflight import report
+        try:
+            self.text_dialog(self.t('Arbeitszettel'), report(self.config(), self.plan, self.language))
+        except Exception as exc:
+            messagebox.showerror(self.t('Arbeitszettel'), str(exc), parent=self)
+
+    def show_components(self):
+        from preflight import components_text
+        cfg = dict(deinterlace=bool(self.deint.get()), replace=bool(self.replace.get()),
+                   method=self.method.get(), upscale=bool(self.upscale.get()))
+        self.text_dialog(self.t('Komponenten'), components_text(self.language, cfg))
+
+    def show_ocr_options(self):
+        from ocr_options_ui import open_options
+        selected = self.tree.selection()
+        index = int(selected[0]) if selected else 0
+        video = self.plan[index]['input'] if self.plan else None
+        def apply(profile):
+            self.ocr_profile = profile
+            self.invalidate()
+            self.save_settings()
+        dialog=open_options(self, self.ocr_profile, self.language, on_apply=apply, video=video)
+        dialog.after(100,lambda:self.guidance.show('ocr',dialog))
+
+    def show_preview(self):
+        if not self.plan or self.proc:
+            return
+        if self.preview_dialog and self.preview_dialog.winfo_exists():
+            self.preview_dialog.deiconify()
+            self.preview_dialog.lift()
+            return
+        try:
+            from preview_ui import PreviewDialog
+            cfg = self.config()
+            if not (cfg['deinterlace'] or cfg['upscale'] or cfg['replace']):
+                raise ValueError(self.t('Für einen Vergleich Halbbildkorrektur oder Vergrößerung aktivieren.'))
+            selection = self.tree.selection()
+            selected = int(selection[0]) if selection else 0
+            self.preview_dialog = PreviewDialog(self, list(self.plan), cfg, self.language, selected)
+            self.preview_dialog.after(100,lambda:self.guidance.show('preview',self.preview_dialog))
+        except Exception as exc:
+            messagebox.showerror(self.t('Kurz ausprobieren'), str(exc), parent=self)
+
+    def show_jobs(self):
+        from local_jobs_ui import open_jobs
+        open_jobs(self, self.language, on_resume=self.resume_job)
+
+    def resume_job(self, cfg):
+        if self.proc:
+            raise ValueError(self.t('Bitte zuerst den laufenden Auftrag beenden.'))
+        if self.preview_dialog and self.preview_dialog.winfo_exists():
+            raise ValueError(self.t('Bitte zuerst das Vorschaufenster schließen.'))
+        self.plan = cfg['jobs']
+        self.tree.delete(*self.tree.get_children())
+        for index, job in enumerate(self.plan):
+            seconds = job['seconds']
+            self.tree.insert('', 'end', iid=str(index), values=(job['name'], f'{int(seconds)//60}:{seconds%60:06.3f}', self.t(job['action']), self.t('Bereit')))
+        # Resume uses the immutable stored configuration, not current GUI choices.
+        self.jobs_done = 0
+        self.launch(cfg, False)
+
+    def pause_after_video(self):
+        if self.proc and not self.scanning:
+            import local_jobs
+            try:
+                if self.active_job_id:
+                    local_jobs.signal(self.active_job_id, 'pause')
+                else:
+                    (self.temp/'pause').touch()
+            except (OSError, ValueError, KeyError) as exc:
+                self.pause_button.configure(state='disabled')
+                self.status.configure(text=self.t('Pause nicht gesetzt · Lauf beendet oder nicht verfügbar. Details unter »Läufe«.'))
+                self.write(str(exc))
+                return
+            self.pause_button.configure(state='disabled')
+            self.status.configure(text=self.t('Pause nach dem aktuellen Video angefordert.'))
 
     def browse(self, entry):
         folder = filedialog.askdirectory(title=self.t('Ordner mit VHS-Aufnahmen') if entry is self.source else self.t('Ausgabeordner'), parent=self)
@@ -445,21 +595,23 @@ class Studio(ctk.CTk):
         archive = self.mode.get() == self.t('Familienarchiv fortführen')
         if not archive and source.resolve() == output.resolve():
             raise ValueError(self.t('Für den Export bitte einen anderen Ausgabeordner wählen.'))
-        if archive and not archive_layout.initialized(source):
-            prompt=self.t('Archivstruktur anlegen?\n\nNeue Archive verwenden _OriginalCuts, _Deinterlaced, _CutCorrections und _Administration. Vorhandene deutsche Ordner werden weiterverwendet. Jetzt werden nur Ordner angelegt; Videos werden erst nach »Restaurierung starten« bearbeitet und archiviert.')
-            if not messagebox.askyesno(self.t('Familienarchiv einrichten'),prompt,parent=self):
-                raise ValueError(self.t('Archiveinrichtung abgebrochen.'))
-            archive_layout.initialize(source)
         limit = int(self.limit.get())
         if limit < 0:
             raise ValueError(self.t('Dateibegrenzung muss 0 oder größer sein.'))
         options = dict(deinterlace=bool(self.deint.get()), replace=bool(self.replace.get()), upscale=bool(self.upscale.get()), ocr=bool(self.ocr.get()))
         if not any(options.values()):
             raise ValueError(self.t('Bitte mindestens eine Bearbeitung aktivieren.'))
-        options.update(notifications=bool(self.notifications.get()),language=self.language)
+        options.update(notifications=bool(self.notifications.get()),language=self.language,
+            output_profile='compatible' if self.output_profile.get()==self.t('H.264 · kompatibel') else 'restoration')
+        if self.ocr_profile is not None:
+            options['ocr_profile'] = self.ocr_profile
         return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, gentle=self.cpu.get() == self.t(self.t('Schonend')), cpu_mode=dict(zip([self.t(x) for x in self.cpu_names], ['gentle', 'balanced', 'full', 'background']))[self.cpu.get()], ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
 
     def launch(self, cfg, scan):
+        if self.preview_dialog and self.preview_dialog.winfo_exists():
+            raise ValueError(self.t('Bitte zuerst das Vorschaufenster schließen.'))
+        self.active_job_id = None
+        self.run_warnings = []
         self.temp = Path(tempfile.mkdtemp(prefix='VHS-Studio-'))
         self.events = self.temp / 'events.jsonl'
         self.events.touch()
@@ -483,6 +635,7 @@ class Studio(ctk.CTk):
         self.scan_button.configure(state='disabled')
         self.start_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
+        self.pause_button.configure(state='disabled' if scan else 'normal')
         self.sync_controls()
         self.progress.configure(mode='indeterminate' if scan else 'determinate')
         if scan:
@@ -515,7 +668,19 @@ class Studio(ctk.CTk):
 
     def handle_event(self, event):
         kind = event['event']
-        if kind == 'scan':
+        if kind == 'registered':
+            self.active_job_id = event['job_id']
+        elif kind == 'warning':
+            self.run_warnings.append(event['message'])
+            self.write(self.t('Hinweis: ') + event['message'])
+            self.detail.configure(text=self.t('Hinweise zur Ablage stehen im Protokoll.'))
+            self.tabs.set(self.t('Protokoll'))
+        elif kind == 'paused':
+            self.finished = True
+            self.status.configure(text=self.t('Lauf pausiert · offene Videos über »Läufe« fortsetzen.'))
+            self.detail.configure(text=self.t('Fertige Ausgaben bleiben erhalten.'))
+            self.write(self.status.cget('text'))
+        elif kind == 'scan':
             self.status.configure(text=self.t(f'{event['count']} Aufnahmen gefunden …'))
         elif kind == 'plan':
             self.plan = event['jobs']
@@ -551,7 +716,7 @@ class Studio(ctk.CTk):
             self.finished = True
             self.progress.set(1)
             self.status.configure(text=self.t(f'Fertig · {event['total'] - event['failed']} erfolgreich, {event['failed']} Fehler.'))
-            self.detail.configure(text=self.t('Ausgabe und Laufprotokoll liegen im Zielordner.'))
+            self.detail.configure(text=self.t('Fertig mit Hinweisen · bitte das Protokoll prüfen.') if self.run_warnings else self.t('Ausgabe und Laufprotokoll liegen im Zielordner.'))
             self.write(self.status.cget('text'))
         elif kind == 'cancelled':
             self.finished = True
@@ -600,12 +765,16 @@ class Studio(ctk.CTk):
                 self.scan_button.configure(state='normal')
                 self.start_button.configure(state='normal' if self.scanning and self.plan else 'disabled')
                 self.stop_button.configure(state='disabled')
+                self.pause_button.configure(state='disabled')
                 self.publishing = False
                 shutil.rmtree(self.temp, ignore_errors=True)
                 self.sync_controls()
-            for tree,label in ((self.tree,self.empty_queue),(self.stamps,self.empty_stamps)):
+            for tree,label in ((self.tree,self.empty_queue),):
                 if tree.get_children():
                     label.place_forget()
+        if time.monotonic()-self.last_stamps_refresh > 2 and self.tabs.get() == self.t('Datumsfunde'):
+            self.last_stamps_refresh = time.monotonic()
+            self.load_stamps(False)
         self.after(150, self.poll)
 
     def stop(self):
@@ -619,6 +788,9 @@ class Studio(ctk.CTk):
         self.write(self.t('Abbruch angefordert. Laufende Dateioperationen werden beendet.'))
 
     def close(self):
+        if any(getattr(window, 'saving', False) for window in self.open_dialogs()):
+            messagebox.showinfo(self.t('Speicherung läuft'), self.t('Bitte warten, bis die Bewertung gespeichert ist.'), parent=self)
+            return
         if self.proc:
             if self.publishing:
                 messagebox.showinfo(self.t('Ablage läuft'), self.t('Die geprüfte Ausgabe wird gerade abgelegt. Bitte kurz warten.'), parent=self)
@@ -626,7 +798,12 @@ class Studio(ctk.CTk):
             self.stop()
             if self.proc and self.proc.poll() is None:
                 return
+        if self.tape_card.dirty() and not messagebox.askyesno(self.t('Ungespeicherte Aufnahme-Notizen'),
+                self.t('Nicht gespeicherte Notizen verwerfen und VHS Studio schließen?'), parent=self):
+            return
         self.save_settings()
+        if self.preview_dialog and self.preview_dialog.winfo_exists():
+            self.preview_dialog.destroy()
         self.destroy()
 
     def open_output(self):
@@ -636,94 +813,22 @@ class Studio(ctk.CTk):
         else:
             messagebox.showinfo(self.t('Ausgabe'), self.t('Bitte zuerst einen Ausgabeordner wählen.'), parent=self)
 
+    def review_output(self):
+        return self.run_config['output'] if self.proc and self.run_config else self.output.get()
+
+    def tab_changed(self):
+        if self.tabs.get() == self.t('Datumsfunde'):
+            self.load_stamps(False)
+            self.guidance.show('findings')
+        elif self.tabs.get() == self.t('Aufnahme-Notizen'):
+            self.tape_card.refresh()
+            self.guidance.show('notes')
+
     def load_stamps(self, notify=True):
-        destination = self.run_config['output'] if self.proc and self.run_config else self.output.get()
-        if not destination:
-            return
-        dbpath = archive_layout.data_folder(Path(destination).resolve())/'VHS-Studio.sqlite3'
-        if not dbpath.exists():
-            return
-        try:
-            with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
-                db.row_factory=sqlite3.Row
-                has_reviews=db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='ocr_latest_reviews'").fetchone()
-                if has_reviews:
-                    query='''SELECT v.id AS video_id,v.path,v.size,v.mtime_ns,s.second,s.date,s.raw,
-                        r.id AS review_id,r.decision,r.confirmed_date,r.boundary_second,
-                        r.uncertainty_second,r.provider,r.model,r.evidence,r.created
-                        FROM ocr_stamps s JOIN ocr_videos v ON v.id=s.video
-                        LEFT JOIN ocr_latest_reviews r ON r.video=s.video
-                        AND r.second=s.second AND r.camera_date=s.date
-                        ORDER BY v.path,s.second LIMIT 5000'''
-                else:
-                    query='''SELECT v.id AS video_id,v.path,v.size,v.mtime_ns,s.second,s.date,s.raw,
-                        NULL AS review_id,NULL AS decision,NULL AS confirmed_date,
-                        NULL AS boundary_second,NULL AS uncertainty_second,NULL AS provider,
-                        NULL AS model,NULL AS evidence,NULL AS created
-                        FROM ocr_stamps s JOIN ocr_videos v ON v.id=s.video
-                        ORDER BY v.path,s.second LIMIT 5000'''
-                rows = db.execute(query).fetchall()
-            active=set()
-            identities={}
-            statuses={'verified':'Bestätigt','corrected':'Korrigiert','uncertain':'Unklar','rejected':'Fehlfund'}
-            for row in rows:
-                r=dict(row); seconds=r['second']
-                if r['path'] not in identities:
-                    try:
-                        stat=Path(r['path']).stat()
-                        identities[r['path']]=(stat.st_size,stat.st_mtime_ns)==(r['size'],r['mtime_ns'])
-                    except OSError:
-                        identities[r['path']]=False
-                r['source_current']=identities[r['path']]
-                key=json.dumps([r['video_id'],seconds,r['date']])
-                active.add(key)
-                self.stamp_rows[key]=dict(r,database=str(dbpath))
-                boundary='—' if r['boundary_second'] is None else f"{r['boundary_second']:.3f}"
-                reviewer=' / '.join(x for x in (r['provider'],r['model']) if x) or '—'
-                state=statuses.get(r['decision'],'Ungeprüft') if r['source_current'] else 'Quelle verändert / fehlt'
-                values=(Path(r['path']).name,f'{int(seconds)//60}:{seconds%60:06.3f}',r['date'],r['confirmed_date'] or '—',boundary,self.t(state),reviewer)
-                tag=r['decision'] or 'unreviewed' if r['source_current'] else 'uncertain'
-                if self.stamps.exists(key):
-                    if tuple(self.stamps.item(key,'values'))!=values:
-                        self.stamps.item(key,values=values,tags=(tag,))
-                else:
-                    self.stamps.insert('', 'end', iid=key,values=values,tags=(tag,))
-            for key in self.stamps.get_children():
-                if key not in active:
-                    self.stamps.delete(key); self.stamp_rows.pop(key,None)
-            self.sync_controls()
-            if rows and notify:
-                self.write(self.t(f'{len(rows)} Datumsfunde im Reiter Datumsfunde (maximal 5000 angezeigt).'))
-        except sqlite3.Error as exc:
-            if notify:
-                self.write(str(exc))
+        self.review_workspace.refresh()
 
     def show_finding(self):
-        selected=self.stamps.selection()
-        if not selected:
-            return
-        record=self.stamp_rows[selected[0]]
-        dialog=ctk.CTkToplevel(self)
-        dialog.title(self.t('Prüfdetails'))
-        dialog.geometry('780x540'); dialog.transient(self)
-        box=ctk.CTkTextbox(dialog,wrap='word',font=('Inter',13))
-        box.pack(fill='both',expand=True,padx=20,pady=20)
-        fields=[('Aufnahme',record['path']),('Position',f"{record['second']:.3f} s"),
-            ('OCR-Datum',record['date']),('Gelesener Stempel',record['raw']),
-            ('Geprüftes Datum',record['confirmed_date'] or '—'),
-            ('Prüfer / Modell',' / '.join(x for x in (record['provider'],record['model']) if x) or '—'),
-            ('Grenze (s)',record['boundary_second'] if record['boundary_second'] is not None else '—'),
-            ('Unsicherheit (s)',record['uncertainty_second'] if record['uncertainty_second'] is not None else '—'),
-            ('Begründung',record['evidence'] or '—'),('Geprüft am',record['created'] or '—')]
-        text='\n\n'.join(f'{self.t(label)}\n{value}' for label,value in fields)
-        with closing(sqlite3.connect(record['database'])) as db:
-            db.row_factory=sqlite3.Row
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='ocr_reviews'").fetchone():
-                history=[dict(r) for r in db.execute('SELECT * FROM ocr_reviews WHERE video=? AND second=? AND camera_date=? ORDER BY id',(record['video_id'],record['second'],record['date']))]
-                text+='\n\n'+self.t('Prüfverlauf')+'\n'
-                for item in history:
-                    text+=f"\n#{item['id']} · {item['created']} · {item['provider']} / {item['model'] or '—'}\n{item['decision']} · {item['confirmed_date'] or '—'}\n{item['evidence']}\n"
-        box.insert('1.0',text);box.configure(state='disabled')
+        self.review_workspace.open_selected()
 
     def rate_changed(self, value):
         rate = [0.25, 0.5, 1.0, 2.0, 4.0][round(float(value))]
@@ -748,12 +853,12 @@ class Studio(ctk.CTk):
             return self.t(text)
         old_tabs = list(self.tabs._name_list)
         current_tab = self.tabs.get()
-        selections = [(widget, canonical(widget.get())) for widget in (self.mode, self.cpu)]
+        selections = [(widget, canonical(widget.get())) for widget in (self.mode, self.cpu, self.output_profile)]
         self.language = 'en' if self.language == 'de' else 'de'
         # Update existing widgets in one event-loop turn. Preserve layout,
         # focus, entries, selected rows, logs and the prepared queue.
         def visit(widget):
-            if widget is self.language_button:
+            if widget in (self.language_button, self.review_workspace, self.tape_card) or isinstance(widget, ctk.CTkToplevel):
                 return
             for option in ('text', 'placeholder_text'):
                 try:
@@ -807,12 +912,18 @@ class Studio(ctk.CTk):
                 tooltip.text='Switch to English' if self.language=='de' else 'Zu Deutsch wechseln'
             elif tooltip.widget is self.mcp_button:
                 tooltip.text='Direkte KI-Steuerung über MCP' if self.language=='de' else 'Direct AI control through MCP'
+        self.review_workspace.set_language(self.language)
+        self.tape_card.set_language(self.language)
+        self.guidance.refresh_language()
         self.save_settings()
 
     def settings_snapshot(self):
         return dict(language=self.language, source=self.source.get(), output=self.output.get(),
+            **self.guidance.snapshot(),
             archive=self.mode.get()==self.t('Familienarchiv fortführen'), method=self.method.get(),
             **{k:bool(getattr(self,k).get()) for k in ('deint','replace','upscale','ocr','recursive','notifications')},
+            output_profile='compatible' if self.output_profile.get()==self.t('H.264 · kompatibel') else 'restoration',
+            ocr_profile=self.ocr_profile,
             limit=self.limit.get(), rate=round(self.rate.get()),
             cpu=[self.t(x) for x in self.cpu_names].index(self.cpu.get()))
 
@@ -825,6 +936,7 @@ class Studio(ctk.CTk):
                 widget.delete(0,'end')
                 if str(saved[key]):
                     widget.insert(0,str(saved[key]))
+        self.output_profile.set(self.t('H.264 · kompatibel') if saved.get('output_profile')=='compatible' else self.t('HEVC · 10 Bit'))
         self.mode.set(self.t('Familienarchiv fortführen') if saved.get('archive') else self.t('In Ausgabeordner exportieren'))
         if saved.get('method') in ('QTGMC','BWDIF'):
             self.method.set(saved['method'])
@@ -883,7 +995,7 @@ class Studio(ctk.CTk):
             self.after(500,self.poll_update);return
         if state=='ready':
             import app_updates
-            if self.proc or app_updates.other_instances():
+            if self.proc or self.tape_card.dirty() or self.open_dialogs() or app_updates.other_instances():
                 self.version_label.configure(text=self.t('Update bereit · wartet auf laufende Aufgaben'))
                 self.after(2000,self.poll_update);return
             try:
@@ -896,8 +1008,19 @@ class Studio(ctk.CTk):
         if state=='error':
             self.write(self.t('Updateprüfung nicht verfügbar: ')+payload)
 
+    def open_dialogs(self):
+        """Find nested Toplevels, including reviews parented inside tab widgets."""
+        result = []
+        def visit(parent):
+            for child in parent.winfo_children():
+                if isinstance(child, (tk.Toplevel, ctk.CTkToplevel)):
+                    result.append(child)
+                visit(child)
+        visit(self)
+        return result
+
     def show_autostart(self):
-        dialog=ctk.CTkToplevel(self)
+        dialog=protect_window(ctk.CTkToplevel(self))
         dialog.title(self.t('Autostart'))
         dialog.geometry('700x540')
         dialog.transient(self)
@@ -926,7 +1049,7 @@ class Studio(ctk.CTk):
         ctk.CTkButton(row,text=self.t('Profil übernehmen') if active else self.t('Autostart aktivieren'),command=lambda:apply(True)).pack(side='right')
 
     def show_review(self):
-        dialog = ctk.CTkToplevel(self)
+        dialog = protect_window(ctk.CTkToplevel(self))
         dialog.title(self.t('KI-Prüfauftrag ansehen'))
         dialog.geometry('800x580')
         dialog.transient(self)
@@ -947,21 +1070,23 @@ class Studio(ctk.CTk):
         ctk.CTkButton(dialog, text=self.t('KI-Prüfauftrag kopieren'), command=copy).pack(pady=(0, 20))
 
     def copy_ocr(self, prompt):
-        folder = archive_layout.data_folder(self.output.get())
         try:
+            destination = self.review_output()
+            if not destination:
+                raise ValueError('No destination selected')
+            folder = archive_layout.data_folder(destination)
             if prompt:
                 text = review_prompt(folder, self.language)
             else:
                 text = (folder / 'OCR-Fundstellen.json').read_text('utf8')
             self.clipboard_clear()
             self.clipboard_append(text)
-            self.update()
-            self.copy_notice.configure(text=self.t(self.t('KI-Prüfauftrag kopiert.') if prompt else self.t('Funddaten kopiert.')))
+            self.review_workspace.notice.configure(text=self.t('KI-Prüfauftrag kopiert.' if prompt else 'Funddaten kopiert.'))
         except (OSError, ValueError):
             messagebox.showinfo(self.t(self.t('Datumsfunde')), self.t(self.t('Noch keine OCR-Daten vorhanden. Erst einen Lauf mit Datums-OCR abschließen.')), parent=self)
 
     def show_mcp(self):
-        dialog = ctk.CTkToplevel(self)
+        dialog = protect_window(ctk.CTkToplevel(self))
         dialog.title('VHS Studio · MCP')
         dialog.geometry('780x540')
         dialog.transient(self)
@@ -987,13 +1112,32 @@ class Studio(ctk.CTk):
         text = HELP_EN if self.language == 'en' else HELP_DE
         text = OCR_PURPOSE[0 if self.language == 'de' else 1] + '\n\n' + text
         text += f'\n\nVHS Studio v{VERSION} · MIT\n' + ('Fremdkomponenten und Modell behalten ihre eigenen Lizenzen.' if self.language=='de' else 'Third-party tools and model weights retain their own licenses.')
-        dialog = ctk.CTkToplevel(self)
+        dialog = protect_window(ctk.CTkToplevel(self))
         dialog.title(self.t('So funktioniert’s'))
         dialog.geometry('780x640')
         dialog.minsize(620, 420)
         dialog.transient(self)
         dialog.configure(fg_color=BG)
         self.label(dialog, self.t('So funktioniert’s'), 20, weight='bold').pack(anchor='w', padx=24, pady=(22, 12))
+        guide=ctk.CTkFrame(dialog,fg_color=PANEL)
+        guide.pack(fill='x',padx=24,pady=(0,12))
+        self.label(guide,self.t('Einführung und Hinweise'),15,weight='bold').pack(anchor='w',padx=14,pady=(10,4))
+        enabled=tk.BooleanVar(value=self.guidance.enabled)
+        def toggle_guidance():
+            self.guidance.enabled=enabled.get()
+            if not self.guidance.enabled and self.guidance.active:
+                from ui_lifecycle import cancel_widget_timers
+                cancel_widget_timers(self.guidance.active)
+                self.guidance.active.destroy();self.guidance.active=None
+            self.save_settings()
+        ctk.CTkCheckBox(guide,text=self.t('Neue Funktionen beim ersten Öffnen kurz erklären'),
+            variable=enabled,command=toggle_guidance).pack(anchor='w',padx=14,pady=6)
+        def replay():
+            self.guidance.enabled=True;self.guidance.reset()
+            dialog.destroy()
+            self.after(100,lambda:self.guidance.show('welcome',force=True))
+        ctk.CTkButton(guide,text=self.t('Einführung erneut anzeigen'),command=replay,
+            fg_color=EDGE).pack(anchor='w',padx=14,pady=(4,12))
         box = ctk.CTkTextbox(dialog, wrap='word', font=('Inter', 13), fg_color=PANEL, text_color=TEXT)
         box.pack(fill='both', expand=True, padx=24, pady=(0, 24))
         box.insert('1.0', text)

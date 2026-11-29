@@ -137,6 +137,8 @@ def ensure(name, progress=None):
         if valid(folder,pack):
             _ready[name]=folder
             return folder
+    if os.environ.get('VHS_STUDIO_OFFLINE') == '1':
+        raise RuntimeError(f'Offline mode: component {name} is not available locally. No download attempted.')
     target=candidates(name,data)[-1]
     target.parent.mkdir(parents=True,exist_ok=True)
     import msvcrt

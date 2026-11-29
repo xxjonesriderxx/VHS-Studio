@@ -20,6 +20,8 @@ def main():
     marker=root/'.bootstrap-ready'
     if marker.is_file() and marker.read_text('ascii').strip()==checksum and interpreter.is_file():
         return
+    if os.environ.get('VHS_STUDIO_OFFLINE')=='1':
+        raise RuntimeError('Offline mode: application dependencies are not prepared locally. No installation or download attempted.')
     print('Preparing a private Python environment / Private Python-Umgebung vorbereiten',flush=True)
     if not interpreter.is_file():
         venv.EnvBuilder(with_pip=True,system_site_packages=False).create(env)

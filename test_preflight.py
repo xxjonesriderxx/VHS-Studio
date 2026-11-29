@@ -1,0 +1,70 @@
+"""Publication-plan checks for export, archive replacement and collisions."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import preflight
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root/'source'
+        self.output = self.root/'output'
+        self.source.mkdir()
+        self.cfg = dict(source=str(self.source), output=str(self.output), archive=False,
+                        deinterlace=True, upscale=True, ocr=False)
+        self.job = dict(path=str(self.source/'Tape - Original.mkv'), input=str(self.source/'Tape - Original.mkv'),
+                        relative='Tape - Original.mkv', name='Tape - Original.mkv', seconds=60, action='Deinterlacing → OpenProteus 2×', replace=False)
+
+    def test_export_does_not_plan_source_moves_or_create_directories(self):
+        plan = preflight.planned_transfers(self.cfg, self.job)
+        self.assertEqual([x['kind'] for x in plan], ['render', 'sidecar', 'render', 'sidecar'])
+        self.assertEqual([Path(x['target']).name for x in plan if x['kind']=='render'], ['Tape - Deinterlaced.mp4', 'Tape - OpenProteus.mp4'])
+        self.assertFalse(self.output.exists())
+
+    def test_archive_keeps_intermediate_and_moves_original(self):
+        cfg = dict(self.cfg, archive=True, output=str(self.source))
+        plan = preflight.planned_transfers(cfg, self.job)
+        self.assertEqual(len(plan), 5)
+        self.assertIn('_Deinterlaced', plan[0]['target'])
+        self.assertEqual(plan[-1]['kind'], 'move')
+        self.assertIn('_OriginalCuts', plan[-1]['target'])
+        self.assertFalse((self.source/'_OriginalCuts').exists())
+
+    def test_replacement_explains_backup_and_ocr_only_has_no_video_transfer(self):
+        cfg = dict(self.cfg, archive=True, upscale=False, output=str(self.source))
+        job = dict(self.job, replace=True, path=str(self.source/'Tape - Deinterlaced.mp4'), relative='Tape - Deinterlaced.mp4')
+        plan = preflight.planned_transfers(cfg, job)
+        self.assertEqual(plan[0]['target'], job['path'])
+        self.assertIn('_BWDIF', plan[0]['backup'])
+        self.assertEqual(preflight.planned_transfers(dict(self.cfg, deinterlace=False, upscale=False), self.job), [])
+
+    def test_report_warns_about_existing_destination_without_writing(self):
+        self.output.mkdir()
+        (self.output/'Tape - Deinterlaced.mp4').write_bytes(b'existing')
+        with patch.object(preflight, 'components_text', return_value='Components'):
+            text = preflight.report(self.cfg, [self.job], 'en')
+        self.assertIn('sources stay in place', text)
+        self.assertIn('Destination already exists', text)
+        self.assertEqual((self.output/'Tape - Deinterlaced.mp4').read_bytes(), b'existing')
+        self.assertEqual(len(list(self.output.iterdir())), 1)
+
+    def test_sidecar_collision_is_visible_and_existing_source_pass_moves(self):
+        self.output.mkdir()
+        sidecar = self.output/'Tape - Deinterlaced.mp4.vhs.json'
+        sidecar.write_text('{}')
+        with patch.object(preflight, 'components_text', return_value='Components'):
+            text = preflight.report(self.cfg, [self.job], 'en')
+        self.assertIn('Archive pass: '+str(sidecar.resolve()), text)
+        self.assertIn('Destination already exists', text)
+        source_pass = Path(self.job['path']+'.vhs.json')
+        source_pass.write_text('{}')
+        plan = preflight.planned_transfers(dict(self.cfg, archive=True, output=str(self.source)), self.job)
+        self.assertTrue(any(row['source']==str(source_pass) and '_OriginalCuts' in row['target'] for row in plan))
+
+
+if __name__ == '__main__':
+    unittest.main()
