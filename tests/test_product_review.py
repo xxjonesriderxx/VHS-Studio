@@ -14,7 +14,7 @@ from vhs_studio.ocr.review_store import submit
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='VHS-product-review-')
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.video = self.root / 'identity-only.dat'
         self.video.write_bytes(b'synthetic identity; never decoded as video')
         stat = self.video.stat()

@@ -23,7 +23,7 @@ class LocalJobs(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix="vhs-jobs-test-")
         self.addCleanup(self.temp.cleanup)
-        self.base=Path(self.temp.name)
+        self.base=Path(self.temp.name).resolve()
         self.environment=patch.dict(os.environ,VHS_STUDIO_STATE_DIR=str(self.base/"state"))
         self.environment.start();self.addCleanup(self.environment.stop)
         self.psutil=types.SimpleNamespace(Process=FakeProcess,NoSuchProcess=ProcessLookupError,AccessDenied=PermissionError)
