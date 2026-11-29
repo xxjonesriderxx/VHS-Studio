@@ -59,7 +59,7 @@ running tasks before applying them.
   captured VHS detail or HDR. Actual device support
   still varies. Processing choices and source provenance are embedded in the
   video's metadata. Final output checksums and completion records stay in the
-  administration database; no JSON companion file is created beside each video.
+  administration database.
 - **Run in the background:** two Windows priority policies, optional login startup and Windows
   notifications for start, completion and errors. The local jobs window includes
   GUI, API and login runs. Pause after the current video and resume the remaining
