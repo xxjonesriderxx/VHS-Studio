@@ -124,6 +124,9 @@ EN.update({
     'Läufe': 'Jobs',
     'Bandkarte': 'Tape card',
     'HEVC · 10 Bit': 'HEVC · 10 bit',
+    'AV1 · 10 Bit': 'AV1 · 10 bit',
+    'HEVC / H.265 · 10 Bit': 'HEVC / H.265 · 10 bit',
+    'H.264 · 8 Bit': 'H.264 · 8 bit',
     'H.264 · kompatibel': 'H.264 · compatible',
     'Nach Video pausieren': 'Pause after this video',
     'Ungespeicherte Bandkarte': 'Unsaved tape card',
@@ -177,7 +180,7 @@ The Date findings tab lets you copy either the data or an AI review prompt. The 
 
 New archives use _OriginalCuts, _Deinterlaced, _CutCorrections and _Administration. Existing German folders such as _Originalschnitte and _Verwaltung are reused. Missing archive folders can be created from the interface. Export preserves sources; archive mode moves prior versions after verified publication.
 
-The launcher obtains Python and required packages directly from their pinned original providers into your user folder. FFmpeg, QTGMC and the optional model are downloaded when needed. First use requires Internet; downloaded components remain available locally afterwards. No administrator access is required. OpenProteus has its own noncommercial model license. Windows 10/11 x64 and suitable hardware are required. Resource modes explain CPU limits and GPU pacing.
+The launcher obtains Python and required packages directly from their pinned original providers into your user folder. FFmpeg, QTGMC and the optional model are downloaded when needed. First use requires Internet; downloaded components remain available locally afterwards. No administrator access is required. OpenProteus has its own noncommercial model license. Windows 10/11 x64 and suitable hardware are required. Work policies choose CPU/disk priority without fixed core limits. They do not cap GPU usage.
 
 The GUI checks stable GitHub releases at startup and applies verified updates only when tasks have finished. Settings are remembered locally. Optional login startup uses a separately enabled profile."""
 
@@ -210,8 +213,8 @@ TOOLTIPS = {
 "Startet die Bearbeitung mit Windows-Priorität »Idle« und begrenzt sie auf höchstens 4 physische Kerne / 8 logische Prozessoren. Der PC bleibt reaktionsfähiger, die Verarbeitung dauert länger. GPU-Last beim Upscaling wird dadurch nicht begrenzt.",
 "Runs processing at Windows Idle priority on at most 4 physical cores / 8 logical processors. Other apps remain more responsive, while restoration takes longer. This does not cap GPU use during upscaling."),
 "limit": (
-"Maximale Zahl von Videos in diesem Lauf. 0 verarbeitet alle passenden Aufnahmen. Nach dem Lauf endet die Bearbeitung.",
-"Maximum number of videos in this run. Use 0 for all matching recordings. Processing stops when the batch is complete."),
+"Bei »Anzahl begrenzen« werden höchstens so viele ausstehende Aufnahmen verarbeitet. »Alle ausstehenden Aufnahmen« arbeitet die gesamte geprüfte Liste ab; danach endet der Auftrag.",
+"With “Limit the number”, process at most this many pending recordings. “All pending recordings” processes the entire checked list, then the job ends."),
 "rate": (
 "Links weniger Last, rechts feinere Suche: 0,25 / 0,5 / 1 / 2 / 4 Bilder pro Sekunde. Die Mitte scannt einmal pro Sekunde. Mehr Bilder finden kurze Stempel eher, ersetzen aber keine visuelle Prüfung.",
 "Left reduces load, right samples more closely: 0.25 / 0.5 / 1 / 2 / 4 frames per second. The middle scans once per second. More frames help find brief stamps but still need visual verification."),
@@ -243,6 +246,7 @@ EN.update({
 'Neue Funktionen beim ersten Öffnen kurz erklären':'Explain new features when first opened',
 'Einführung erneut anzeigen':'Show introduction again',
 'HEVC ist H.265. Die 10-Bit-Ausgabe speichert feinere Helligkeitsabstufungen. H.264 ist auf älteren Geräten oft leichter abspielbar.':'HEVC is H.265. The 10-bit output stores finer brightness gradations. H.264 is often easier to play on older devices.',
+'AV1 und HEVC/H.265 speichern 10 Bit, H.264 speichert 8 Bit. 10 Bit bewahren feinere Farb- und Helligkeitsabstufungen nach der Bearbeitung; sie ergänzen keine aufgenommenen VHS-Details und bedeuten kein HDR. AV1 kann effizienter komprimieren, benötigt aber meist mehr Rechenzeit. H.264 ist auf älteren Geräten oft leichter abspielbar.':'AV1 and HEVC/H.265 store 10 bit; H.264 stores 8 bit. 10 bit preserves finer colour and brightness gradations after processing; it adds no captured VHS detail and does not mean HDR. AV1 can compress more efficiently but usually needs more processing time. H.264 is often easier to play on older devices.',
 })
 
 EN['Arbeitsplan']='Processing plan'
@@ -261,5 +265,29 @@ EN.update({
     'Aufnahmeordner wählen':'Choose recordings folder',
     'Ausgabeordner wählen':'Choose destination folder',
     'Eine Aufnahme bereit.':'One recording ready.',
+})
+EN.update({
+    'Einstellungen':'Settings',
+    'Sprache':'Language',
+    'Systemsprache':'Windows display language',
+    'Systemsprache: Deutsch bei deutscher Windows-Anzeige, sonst Englisch. Eine eigene Auswahl bleibt gespeichert.':'Windows default: German for a German display language, otherwise English. Your own selection is remembered.',
+    'Allgemein':'General',
+    'Beim Anmelden weiterarbeiten':'Continue after sign-in',
+    'Anbindung und Komponenten':'Connections and components',
+    'Verwendet eine gespeicherte Kopie des Auftrags. Änderungen am aktuellen Auftrag werden erst mit »Profil übernehmen« für den Autostart gespeichert.':'Uses a saved copy of the job. Changes to the current job apply to automatic startup only after you select “Apply profile”.',
+    'Arbeitsweise':'Work policy',
+    'Nebenbei':'In the background',
+    'Schnell fertig werden':'Finish quickly',
+    'Auftragsumfang':'Job scope',
+    'Alle ausstehenden Aufnahmen':'All pending recordings',
+    'Anzahl begrenzen':'Limit the number',
+    'Höchstens Aufnahmen':'Maximum recordings',
+    'Höchstens':'At most',
+    'Mindestens eine Aufnahme wählen oder »Alle ausstehenden Aufnahmen« verwenden.':'Choose at least one recording or use “All pending recordings”.',
+    'Nebenbei haben andere Apps Vorrang. Beide Arbeitsweisen nutzen freie CPU-Leistung. Die KI beansprucht zusätzlich die Grafikkarte.':'In the background, other apps take priority. Both policies can use spare CPU time. AI also uses the graphics card.',
+    'Priorität konnte nicht vollständig angewendet werden: ':'Priority could not be fully applied: ',
+    'Freie CPU-Leistung nutzen; andere Apps haben Vorrang. KI-Vergrößerung beansprucht zusätzlich die Grafikkarte.':'Use spare CPU time; other apps take priority. AI upscaling also uses the graphics card.',
+    'Arbeitsweise für den laufenden Auftrag geändert.':'Work policy changed for the active job.',
+    'Bereits geprüft und abgeschlossen.':'Already verified and completed.',
 })
 TRANSLATION_PATTERN=re.compile('|'.join(re.escape(key) for key in sorted(EN,key=len,reverse=True) if len(key)>3))

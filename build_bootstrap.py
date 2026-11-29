@@ -20,7 +20,8 @@ SOURCE_FILES = (
     "runtime_components.py", "ui_icons.py", "archive_pass.py", "local_jobs.py", "local_jobs_ui.py",
     "preview.py", "preview_ui.py", "preflight.py", "findings.py", "library_store.py", "review_frames.py", "review_ui.py",
     "ocr_options.py", "ocr_options_ui.py", "ocr_profiles.py", "windows_ocr.py", "ui_lifecycle.py",
-    "ui_controls.py", "ui_guidance.py", "ui_theme.py", "app_identity.py", "icon.py",
+    "ui_controls.py", "ui_guidance.py", "ui_theme.py", "work_policy.py", "app_identity.py", "icon.py", "app.ico",
+    "cassette_art.py", "tape_progress.py",
     "bootstrap-lock.json", "bootstrap-requirements.txt", "runtime-manifest.json",
     "LICENSE", "README.md", "AI-CONTROL.md", "THIRD-PARTY-NOTICES.md",
 )
@@ -59,8 +60,7 @@ def build(output):
             '}\n', encoding="utf-8",
         )
         built = stage / "VHS Studio.exe"
-        shutil.copyfile(ROOT / "icon.py", stage / "icon.py")
-        subprocess.run([sys.executable, "-I", str(stage / "icon.py")], check=True, cwd=stage)
+        shutil.copyfile(ROOT / "app.ico", stage / "app.ico")
         args = [str(compiler), "/nologo", "/target:winexe", "/platform:x64",
                 "/optimize+", "/debug-", "/utf8output", "/out:" + str(built),
                 "/win32icon:" + str(stage / "app.ico"),

@@ -1,5 +1,6 @@
 """Keep private working files and accidental credentials out of source releases."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import unittest
@@ -14,12 +15,12 @@ class RepositoryContents(unittest.TestCase):
         self.assertEqual(len(SOURCE_FILES),len(set(SOURCE_FILES)))
         for name in SOURCE_FILES:
             self.assertEqual(Path(name).name,name)
-            self.assertIn(Path(name).suffix,('.py','.json','.txt','.md',''))
+            self.assertIn(Path(name).suffix,('.py','.json','.txt','.md','.ico',''))
             self.assertTrue((ROOT/name).is_file(),name)
 
     def test_public_files_do_not_contain_private_material(self):
         try:
-            names=subprocess.check_output(['git','ls-files','-z','--cached','--others','--exclude-standard'],cwd=ROOT).decode().split('\0')
+            names=subprocess.check_output(['git','ls-files','-z','--cached','--others','--exclude-standard'],cwd=ROOT,env=dict(os.environ)).decode().split('\0')
         except (OSError,subprocess.CalledProcessError):
             self.skipTest('Git is needed to check the source distribution.')
         patterns={

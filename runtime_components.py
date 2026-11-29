@@ -41,6 +41,8 @@ def cache_root():
 def candidates(name, data):
     pack=data['packs'][name]
     paths=[EXE_DIR/'components'/data['version']/name]
+    if getattr(sys,'frozen',False):
+        paths.append(ROOT/'components'/data['version']/name)
     if not getattr(sys,'frozen',False):
         paths.append(ROOT/'hybrid-stage/components'/data['version']/name)
     return paths+[cache_root()/data['version']/(name+'-'+pack['sha256'][:16])]

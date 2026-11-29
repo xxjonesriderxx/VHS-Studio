@@ -11,7 +11,10 @@ from check_support import ROOT, workspace, excerpt, wait_job, dispose, run
 
 
 TOOLS = {'get_options', 'scan_folder', 'start_processing', 'get_job_status', 'read_job_logs',
-         'cancel_job', 'pause_job', 'resume_job', 'list_jobs', 'read_ocr', 'submit_ocr_review'}
+         'cancel_job', 'set_work_policy', 'pause_job', 'resume_job', 'list_jobs', 'read_ocr', 'submit_ocr_review',
+         'get_processing_plan', 'start_preview', 'cleanup_preview', 'inspect_video', 'read_video_frame',
+         'test_ocr_profile', 'get_recording_notes', 'save_recording_notes', 'add_recording_marker',
+         'remove_recording_marker', 'export_recording_markers', 'get_settings', 'update_settings', 'configure_autostart'}
 
 
 async def handshake():
@@ -36,7 +39,7 @@ def check_mcp_handshake():
             raise
         print('SKIP: optional MCP handshake blocked by strict network guard (async runtime socketpair).')
     else:
-        print('PASS: standard MCP stdio handshake, eleven tools and get_options')
+        print(f'PASS: standard MCP stdio handshake, {len(TOOLS)} tools and get_options')
     finally:
         pending.close()
 
@@ -95,7 +98,7 @@ def check():
                 ui.body._parent_canvas.yview_moveto(1)
                 ui.update()
                 assert ui.copy_prompt_button.winfo_ismapped()
-                assert ui.language_button.winfo_height() == ui.mcp_button.winfo_height()
+                assert ui.settings_button.winfo_height() == ui.helpbutton.winfo_height()
             finally:
                 dispose(ui)
         print('PASS: DE/EN/DE resource settings, accessible review actions and header controls')

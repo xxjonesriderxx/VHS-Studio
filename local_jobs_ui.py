@@ -39,13 +39,13 @@ def open_jobs(parent, language="en", on_resume=None):
     frame=ctk.CTkFrame(window)
     frame.pack(fill="both",expand=True,padx=20)
     columns=("created","origin","kind","status","results")
-    tree=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
+    tree=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse",style="VHS.Treeview")
     for name,title,width in zip(columns,
         [t("Beginn","Started"),t("Auslöser","Origin"),t("Aufgabe","Task"),"Status",t("Ergebnisse","Results")],
         (150,100,100,200,120)):
         tree.heading(name,text=title);tree.column(name,width=width,minwidth=60)
     tree.pack(side="left",fill="both",expand=True)
-    scroll=ttk.Scrollbar(frame,orient="vertical",command=tree.yview)
+    scroll=ctk.CTkScrollbar(frame,orientation="vertical",command=tree.yview)
     scroll.pack(side="right",fill="y");tree.configure(yscrollcommand=scroll.set)
     notice=ctk.CTkLabel(window,text="",wraplength=780,justify="left")
     notice.pack(fill="x",padx=20,pady=6)

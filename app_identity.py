@@ -35,6 +35,9 @@ def install(root):
     apply(root)
     def mapped(event):
         import tkinter as tk
-        if isinstance(event.widget,tk.Toplevel):apply(event.widget)
+        if isinstance(event.widget,tk.Toplevel):
+            apply(event.widget)
+            from ui_lifecycle import place_dialog
+            place_dialog(event.widget)
     root.bind_all('<Map>',mapped,add='+')
     return path

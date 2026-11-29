@@ -80,11 +80,12 @@ def components_text(language='de', cfg=None):
 
 def report(cfg, jobs, language='de'):
     de = language == 'de'
+    profile = {'av1':'AV1 / 10', 'compatible':'H.264 / 8'}.get(cfg.get('output_profile'), 'HEVC / H.265 / 10')
     duration = sum(float(job['seconds']) for job in jobs)
     lines = [('Geplante Verarbeitung' if de else 'Your processing plan'), '',
              (f'{len(jobs)} Dateien · {duration/60:.1f} Minuten Aufnahme' if de else f'{len(jobs)} files · {duration/60:.1f} minutes of footage'),
              ('Archivmodus: Frühere Fassungen werden nach Prüfung verschoben.' if de else 'Archive mode: prior versions move after verification.') if cfg.get('archive') else ('Export: Quellen bleiben an ihrem Ort.' if de else 'Export: sources stay in place.'),
-             ('Ausgabe: H.264 / 8 Bit / AAC (kompatibel)' if de else 'Output: H.264 / 8 bit / AAC (compatible)') if cfg.get('output_profile') == 'compatible' else ('Ausgabe: HEVC / 10 Bit / AAC' if de else 'Output: HEVC / 10 bit / AAC'),
+             (f'Ausgabe: {profile} Bit / AAC' if de else f'Output: {profile} bit / AAC'),
              '']
     target = Path(cfg['output']).resolve()
     existing = target

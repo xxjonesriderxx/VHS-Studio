@@ -1,6 +1,9 @@
 """First-use help is local, optional, bilingual and preserves processing choices."""
 import unittest
 import time
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from io import BytesIO
 from unittest.mock import patch
 
@@ -16,6 +19,135 @@ def descendants(widget):
 
 
 class GuidanceUi(unittest.TestCase):
+    def setUp(self):
+        language=patch.object(app.preferences,'system_language',return_value='de')
+        language.start();self.addCleanup(language.stop)
+
+    def test_formats_are_ordered_with_explicit_hevc_default_and_saved_av1(self):
+        with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.update()
+            try:
+                self.assertEqual(ui.output_profile.cget('values'),[ui.t(v) for v in app.OUTPUT_PROFILES.values()])
+                self.assertEqual(ui.settings_snapshot()['output_profile'],'restoration')
+                ui.output_profile.set(ui.t(app.OUTPUT_PROFILES['av1']))
+                saved=ui.settings_snapshot()
+                self.assertEqual(saved['output_profile'],'av1')
+                ui.switch_language();ui.update()
+                self.assertEqual(ui.settings_snapshot()['output_profile'],'av1')
+                ui.restore_settings(saved)
+                self.assertEqual(ui.settings_snapshot()['output_profile'],'av1')
+            finally:dispose(ui)
+
+    def test_mouse_focus_and_ocr_open_preserve_sidebar_scroll(self):
+        with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.geometry('980x620');ui.update()
+            try:
+                canvas=ui.body._parent_canvas
+                ui.source._entry.focus_force();ui.update()
+                canvas.yview_moveto(.6);ui.update()
+                expected=canvas.yview()
+                ui.ocr_hint._label.event_generate('<ButtonPress-1>')
+                ui.ocr_hint._label.event_generate('<ButtonRelease-1>')
+                # Windows may return focus to the previously focused, now hidden entry.
+                ui.source._entry.event_generate('<FocusIn>');ui.update()
+                self.assertEqual(canvas.yview(),expected)
+                ui.ocr_options_button.invoke();ui.update()
+                self.assertEqual(canvas.yview(),expected)
+                dialog=next(w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel))
+                dialog.destroy();ui.source._entry.event_generate('<FocusIn>');ui.update()
+                self.assertEqual(canvas.yview(),expected)
+            finally:dispose(ui)
+
+    def test_tab_navigation_still_reveals_offscreen_fields(self):
+        with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.geometry('980x620');ui.update()
+            try:
+                canvas=ui.body._parent_canvas
+                ui.source._entry.focus_force();ui.update()
+                for sequence in ('<KeyPress-Tab>','<Shift-KeyPress-Tab>'):
+                    canvas.yview_moveto(.6);ui.update()
+                    ui.focus_get().event_generate(sequence);ui.update()
+                    focused=ui.focus_get()
+                    self.assertLess(canvas.yview()[0],.6)
+                    self.assertGreaterEqual(focused.winfo_rooty(),canvas.winfo_rooty())
+                    self.assertLessEqual(focused.winfo_rooty()+focused.winfo_height(),
+                                         canvas.winfo_rooty()+canvas.winfo_height())
+                style=app.ttk.Style()
+                for state,color in (('active',app.EDGE),('pressed',app.SELECTED)):
+                    self.assertEqual(style.lookup('VHS.Treeview.Heading','background',(state,)),color)
+                    self.assertEqual(style.lookup('VHS.Treeview.Heading','foreground',(state,)),app.TEXT)
+            finally:dispose(ui)
+
+    def test_dialog_return_preserves_current_scroll_and_jobs_use_dark_table(self):
+        from local_jobs_ui import open_jobs
+        from ocr_options_ui import open_options
+        with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.geometry('980x620');ui.update()
+            try:
+                ui.body._parent_canvas.yview_moveto(.6);ui.update()
+                expected=ui.body._parent_canvas.yview()[0]
+                dialog=open_options(ui,{},'de',lambda profile:None);ui.update()
+                ui.update_idletasks()
+                self.assertAlmostEqual(ui.body._parent_canvas.yview()[0],expected,places=2)
+                self.assertAlmostEqual(dialog.winfo_rootx()+dialog.winfo_width()/2,
+                                       ui.winfo_rootx()+ui.winfo_width()/2,delta=12)
+                # A modeless dialog must still allow intentional keyboard navigation.
+                ui.ensure_focus_visible(SimpleNamespace(widget=ui.source));ui.update()
+                self.assertLess(ui.body._parent_canvas.yview()[0],expected)
+                ui.body._parent_canvas.yview_moveto(.7);ui.update()
+                expected=ui.body._parent_canvas.yview()[0]
+                dialog.destroy()
+                ui.source._entry.event_generate('<FocusIn>')
+                deadline=time.monotonic()+.15
+                while time.monotonic()<deadline:ui.update();time.sleep(.01)
+                self.assertAlmostEqual(ui.body._parent_canvas.yview()[0],expected,places=2)
+                jobs=open_jobs(ui,'de');ui.update()
+                tree=next(w for w in descendants(jobs) if isinstance(w,app.ttk.Treeview))
+                self.assertEqual(tree.cget('style'),'VHS.Treeview')
+                self.assertEqual(app.ttk.Style().lookup(tree.cget('style'),'background'),app.BG)
+                jobs.destroy()
+            finally:dispose(ui)
+
+    def test_system_language_and_explicit_override_are_selected_in_settings(self):
+        with patch.object(app.preferences,'load',return_value={'language_choice':'system','language':'de','guidance_enabled':False}), \
+             patch.object(app.preferences,'system_language',return_value='en'), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.update()
+            try:
+                self.assertEqual(ui.language,'en')
+                self.assertEqual(ui.language_choice,'system')
+                self.assertFalse(hasattr(ui,'language_button'))
+                ui.plan=[dict(input='fixture.mkv')]
+                ui.show_settings();ui.update()
+                dialog=[w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel)][0]
+                menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
+                self.assertEqual(menu.get(),'Windows display language')
+                self.assertTrue(menu._text_label.cget('image'))
+                for index in range(3):
+                    self.assertTrue(menu._dropdown_menu.entrycget(index,'image'))
+                menu.cget('command')('Deutsch');ui.update()
+                self.assertEqual(ui.language,'de')
+                self.assertEqual(ui.settings_snapshot()['language_choice'],'de')
+                self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
+                self.assertFalse(dialog.winfo_exists())
+                dialog=[w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel)][0]
+                menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
+                self.assertEqual(menu.get(),'Deutsch')
+                menu.cget('command')('Systemsprache');ui.update()
+                self.assertEqual(ui.language,'en')
+                self.assertEqual(ui.settings_snapshot()['language_choice'],'system')
+                self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
+            finally:dispose(ui)
+
     def test_ocr_fifty_percent_settings_and_apply_label_fit(self):
         from ocr_options_ui import open_options
         with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
@@ -46,7 +178,7 @@ class GuidanceUi(unittest.TestCase):
                 self.assertTrue(ui.app_icon_path.is_file())
                 from PIL import Image
                 from icon import ico_bytes
-                expected=Image.open(BytesIO(ico_bytes((256,)))).convert('RGBA')
+                expected=Image.open(BytesIO(ico_bytes())).convert('RGBA')
                 self.assertEqual(ui.cassette_icon.cget('dark_image').tobytes(),expected.tobytes())
                 self.assertEqual(ui.empty_cassette.cget('dark_image').tobytes(),expected.tobytes())
                 self.assertTrue(ui._iconbitmap_method_called)
@@ -100,11 +232,12 @@ class GuidanceUi(unittest.TestCase):
         with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
              patch.object(app.preferences,'save'),patch('automation.register_instance'), \
              patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
-            ui=app.Studio();ui.update()
+            ui=app.Studio();ui.deiconify();ui.attributes('-topmost',True);ui.update()
             try:
                 self.assertEqual(ui.method.cget('fg_color'),'transparent')
                 for value in ('BWDIF','QTGMC'):
                     button=ui.method.buttons[value]
+                    ui.ensure_focus_visible(SimpleNamespace(widget=button));ui.update()
                     for fraction in (.15,.5,.85):
                         x=button.winfo_rootx()+round(button.winfo_width()*fraction)
                         y=button.winfo_rooty()+button.winfo_height()//2
@@ -122,10 +255,49 @@ class GuidanceUi(unittest.TestCase):
                 ui.method.configure(state='disabled')
                 ui.method.choose('QTGMC')
                 self.assertEqual(ui.method.get(),'BWDIF')
-                for checkbox in (ui.replace,ui.recursive,ui.notifications):
+                for checkbox in (ui.replace,ui.recursive):
                     self.assertGreaterEqual(checkbox.cget('border_width'),2)
                     self.assertEqual(checkbox.cget('border_color'),app.MUTED)
                 self.assertTrue(any(t.widget is ui.output_profile and 'H.265' in t.text for t in ui.tooltips))
+            finally:dispose(ui)
+
+    def test_settings_keep_app_preferences_separate_and_modes_migrate(self):
+        with patch.object(app.preferences,'load',return_value={'guidance_enabled':False,'cpu':2,'limit':'0'}), \
+             patch.object(app.preferences,'save'),patch('automation.register_instance'), \
+             patch.object(app.Studio,'start_update_check'),patch.object(app.Studio,'focus_force'):
+            ui=app.Studio();ui.update()
+            try:
+                self.assertEqual(ui.work_mode(),'full')
+                self.assertEqual(ui.settings_snapshot()['limit'],'0')
+                self.assertEqual(len(ui.cpu.cget('values')),2)
+                ui.plan=[dict(input='fixture.mkv')]
+                ui.cpu.set(ui.t('Nebenbei'));ui.policy_changed()
+                self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
+                self.assertEqual(ui.settings_snapshot()['cpu_mode'],'background')
+                self.assertNotIn('cpu',ui.settings_snapshot())
+                ui.show_settings();ui.update()
+                dialog=[w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel)][0]
+                dialog.geometry('620x540');ui.update()
+                controls=[w for w in descendants(dialog) if isinstance(w,app.ctk.CTkCheckBox)]
+                self.assertEqual(len(controls),2)
+                old=ui.notifications.get();controls[0].toggle()
+                self.assertNotEqual(ui.notifications.get(),old)
+                for control in controls:
+                    self.assertGreaterEqual(control.cget('border_width'),2)
+                dialog.destroy()
+                self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
+                ui.scope.set(ui.t('Anzahl begrenzen'));ui.scope_changed()
+                ui.update()
+                self.assertTrue(ui.limit.winfo_ismapped())
+                with tempfile.TemporaryDirectory() as folder:
+                    ui.source.insert(0,folder)
+                    ui.output.insert(0,str(Path(folder)/'output'))
+                    ui.limit.delete(0,'end');ui.limit.insert(0,'0')
+                    with self.assertRaisesRegex(ValueError,'Mindestens'):
+                        ui.config()
+                ui.switch_language();ui.update()
+                self.assertEqual(ui.scope.get(),'Limit the number')
+                self.assertEqual(ui.work_mode(),'background')
             finally:dispose(ui)
 
     def test_scroll_over_scan_slider_preserves_rate_and_prepared_queue(self):

@@ -1,5 +1,6 @@
 """Hidden main-window integration checks; never saves real preferences/jobs."""
 import unittest
+import gc
 from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
@@ -18,6 +19,12 @@ def dispose(window):
 
 
 class ProductUiTests(unittest.TestCase):
+    def setUp(self):
+        # Release previous Tk roots on their owner thread before testing workers.
+        gc.collect()
+        language=patch.object(app.preferences,'system_language',return_value='de')
+        language.start();self.addCleanup(language.stop)
+
     def test_copy_actions_use_the_active_destination_and_bilingual_workspace_notice(self):
         original = app.ctk.CTk.__init__
         def hidden(window, *args, **kwargs):
@@ -176,7 +183,7 @@ class ProductUiTests(unittest.TestCase):
                 area = (app.ctypes.c_long * 4)()
                 self.assertTrue(app.ctypes.windll.user32.SystemParametersInfoW(0x30, 0, area, 0))
                 self.assertEqual(studio.winfo_width(), min(1200, area[2]-area[0]-32))
-                self.assertEqual(studio.winfo_height(), min(800, area[3]-area[1]-32))
+                self.assertEqual(studio.winfo_height(), min(880, area[3]-area[1]-32))
                 self.assertGreaterEqual(studio.winfo_rooty(), area[1])
                 self.assertLessEqual(studio.winfo_rooty()+studio.winfo_height(), area[3])
                 studio.geometry('980x620+100+60')
@@ -185,7 +192,7 @@ class ProductUiTests(unittest.TestCase):
                 self.assertEqual((studio.winfo_width(), studio.winfo_height()), (980, 620))
                 left, top = studio.winfo_rootx(), studio.winfo_rooty()
                 for name in ('source', 'output', 'deint', 'upscale', 'ocr', 'preview_button',
-                             'plan_button', 'output_profile', 'ocr_options_button', 'language_button'):
+                             'plan_button', 'output_profile', 'ocr_options_button', 'settings_button'):
                     widget = getattr(studio, name)
                     self.assertGreaterEqual(widget.winfo_rootx(), left, name)
                     self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), left+980, name)
@@ -257,7 +264,7 @@ class ProductUiTests(unittest.TestCase):
                 self.assertEqual(studio.start_button.master.master.grid_info()['row'], 2)
                 self.assertEqual(studio.preview_button.cget('state'), 'disabled')
                 self.assertEqual(studio.plan_button.cget('state'), 'disabled')
-                studio.output_profile.set(studio.t('H.264 · kompatibel'))
+                studio.output_profile.set(studio.t('H.264 · 8 Bit'))
                 studio.rate.set(1)
                 studio.plan = [{'path': 'unchanged.mkv'}]
                 studio.switch_language()

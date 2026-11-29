@@ -8,7 +8,7 @@ GUIDE = """VHS Studio local automation / Lokale KI-Steuerung
 Use --describe to read this guide and --api REQUEST.json RESPONSE.json for calls.
 Request: {"tool":"get_options","arguments":{}}. Read the response JSON;
 ok=false means failure. Paths are local absolute paths. No cloud upload.
-1. get_options: read option schema and detected hardware.
+1. get_options: read option schema, every tool's input schema and detected hardware.
 2. scan_folder(source, output, options): read-only asynchronous scan; returns id.
 3. get_job_status(job_id): poll until running=false; inspect completion.jobs,
    errors and selected operations. A plan is not a completed video render.
@@ -37,10 +37,36 @@ verification. Never enable archive mode without authorization. Existing locks
 prevent concurrent writes to the same output/archive. The GUI's Local jobs
 view and API/MCP share status, logs and cooperative pause/cancel controls.
 Cancellation keeps completed outputs; an in-flight verified publication finishes.
-CPU modes gentle/balanced/full/background adapt to detected physical cores.
-background uses Idle priority, up to 2 cores and paced GPU frame processing.
-GPU pacing inserts idle time, not a driver-enforced percentage or gaming FPS
-guarantee. cpu_cores can override the automatic CPU count; omit for defaults.
+Work policies: background uses Idle CPU and Low I/O priority; full uses Normal
+priority. Both may use spare CPU time on all eligible cores. Legacy gentle and
+balanced map to background; cpu_cores is retained only for compatibility.
+set_work_policy(job_id,mode) changes a live job without rescanning. These are
+CPU/disk priorities, not GPU priorities or a guarantee of unchanged gaming FPS.
+get_processing_plan(scan_id,language) returns the completed scan's readable plan.
+start_preview(scan_id,file_index=0,start=0,duration=10) renders a temporary
+1–20 second comparison as a separate job. Poll status/logs; completion.path is
+the silent side-by-side clip. cancel_job also stops a preview cooperatively.
+After running=false, cleanup_preview(job_id) removes its generated media only.
+inspect_video(video) reads duration/fps. read_video_frame(video,second) returns
+one bounded native MCP image and short metadata; --api uses PNG data_base64.
+No extracted frame file is written.
+test_ocr_profile(video,second,profile=null) reads the selected frame regions
+locally and returns raw text/candidate dates; nothing is verified or saved.
+get_recording_notes(output,video) reads manual notes and named time markers.
+save_recording_notes(output,video,expected_revision,title,date_hint,place,notes)
+saves all note fields; pass the revision from the last read. Dates here are
+human estimates, separate from OCR. add_recording_marker(output,video,second,
+title), remove_recording_marker(output,video,marker_id) and
+export_recording_markers(output,video,target,overwrite=false) manage explicit
+manual markers. Export is a plain .txt reference list, not embedded chapters.
+get_settings() reads saved GUI preferences and the separate startup profile.
+update_settings(options,source,output,language_choice,guidance_enabled) merges
+only supplied preferences for the next launch. options uses the processing
+schema; language_choice is system/de/en. No live GUI/job/startup change occurs.
+configure_autostart(enabled,scan_id=null) explicitly enables/replaces a saved
+CURRENT USER login profile from a completed scan, or disables startup. Never
+enable it merely to test. No admin rights, processing or downloads are needed.
+Only existing registered tools can be dispatched; unknown arguments fail.
 MCP: launch this executable with --mcp using an MCP client over stdio.
 There is no network listener or automatic registration into AI clients.
 Discovery hint: %LOCALAPPDATA%/VHS Studio/instances/*.json records GUI PIDs,

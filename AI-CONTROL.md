@@ -44,11 +44,58 @@ configuration file. Clients that support only remote HTTP MCP cannot directly
 launch this local stdio server.
 
 Tools: `get_options`, `scan_folder`, `start_processing`, `get_job_status`,
-`read_job_logs`, `cancel_job`, `pause_job`, `resume_job`, `list_jobs`, `read_ocr`, `submit_ocr_review`. Tool descriptions and the
-options JSON Schema are provided at runtime. Jobs persist under
+`read_job_logs`, `cancel_job`, `set_work_policy`, `pause_job`, `resume_job`,
+`list_jobs`, `read_ocr`, `submit_ocr_review`, `get_processing_plan`,
+`start_preview`, `cleanup_preview`, `inspect_video`, `read_video_frame`,
+`test_ocr_profile`, `get_recording_notes`, `save_recording_notes`,
+`add_recording_marker`, `remove_recording_marker`, `export_recording_markers`,
+`get_settings`, `update_settings`, `configure_autostart`.
+`get_options` includes every registered tool's description and input JSON Schema,
+as well as the processing options schema. The same registry and argument
+validation serve MCP and direct `--api` calls. Jobs persist under
 `%LOCALAPPDATA%\VHS Studio\jobs`. GUI, API/MCP and login startup jobs share
 status, logs and cooperative controls with the GUI's Local jobs view.
 Output/archive locks prevent overlapping publication to the same destination.
+
+## Short comparisons and visual evidence
+
+`get_processing_plan(scan_id, language)` provides the readable plan for a
+completed scan. `start_preview(scan_id, file_index=0, start=0, duration=10)` uses
+one zero-based scan item and the same selected filters as the GUI comparison.
+The sample is bounded to 1–20 seconds and creates a **new preview job**, not a
+restoration output. Poll status/logs normally; a successful completion includes
+`path`, the silent side-by-side MP4. Source footage and OCR remain untouched.
+Preview work continues if the client disconnects. `cancel_job` requests a stop;
+after `running=false`, call `cleanup_preview(job_id)` to remove its temporary
+source excerpt, renders and comparison. Its small job/config/log records remain.
+Never use an already cleaned preview's old completion path as a valid output.
+
+`inspect_video(video)` returns duration and FPS using existing media tools.
+`read_video_frame(video, second)` extracts one source frame with display aspect
+ratio, bounded to 1200×800. MCP returns a native image content block and short
+metadata, keeping base64 out of normal text context. Direct `--api` calls return
+`mime_type=image/png`, dimensions and `data_base64`, without writing an image
+file. Decode this only within the local review workflow.
+`test_ocr_profile(video, second, profile)` reads the selected
+regions of that one frame with Windows OCR and returns raw text and parsed date
+candidates. Its `verified=false` and `saved=false` are intentional: it does not
+change OCR evidence, profiles, scan progress or reviews. These inspection tools
+use already available components; they do not trigger downloads.
+
+## Manual notes and named markers
+
+`get_recording_notes(output, video)` reads notes for the exact file identity from
+the chosen output's library database. `save_recording_notes` writes the complete
+`title`, `date_hint`, `place` and `notes` fields with `expected_revision` from the
+last read (0 for a new entry). Stale concurrent writes fail. A `date_hint` is a
+family recollection, not an approved OCR correction or a change to the video.
+
+`add_recording_marker(output, video, second, title)` checks the video's actual
+duration; `remove_recording_marker(output, video, marker_id)` removes a marker
+belonging to that exact file. `export_recording_markers(output, video, target)`
+creates a separate UTF-8 `.txt` time list. Existing files require the explicit
+`overwrite=true` option. This list is for human reference, not playable chapters,
+embedded metadata or a player script. Nothing is cut or burned into the video.
 
 `pause_job(job_id)` finishes the current video before stopping. Wait until
 `running=false` and `completion.event="paused"`, then call `resume_job(job_id)`.
@@ -60,8 +107,11 @@ in progress finishes safely.
 
 ## Resource modes and data safety
 
-`output_profile` is `restoration` (existing HEVC/10-bit/AAC output) or
-`compatible` (H.264/8-bit/AAC). Neither promises support on every player.
+`output_profile` is `av1` (AV1/10-bit/AAC), `restoration` (the default,
+HEVC/H.265/10-bit/AAC), or `compatible` (H.264/8-bit/AAC).
+AV1 uses the software libaom encoder and can take longer to process.
+10-bit output preserves processing precision; it does not add captured VHS
+detail or convert SDR footage to HDR. Playback support depends on the player.
 Generated videos have a `.vhs.json` provenance sidecar. Existing-file and archive
 backup checks also apply to these sidecars.
 
@@ -78,13 +128,23 @@ Every profile and sampling rate has its own resumable scan progress in
 geometry and IDs and never count as completed corner scans. Raw observations
 remain unchanged and JSON exports include each scan's profile.
 
-CPU modes adapt to the detected machine. Gentle uses at most four physical
-cores and Idle priority; balanced leaves one physical core where possible;
-full uses available cores; background uses up to two cores (roughly a quarter
-of detected cores), Idle priority, and pauses of three times the measured
-inference call between GPU frames. This pacing is not a 25% GPU utilization
-limit: calls may queue GPU work, peaks and VRAM usage remain, and gaming frame
-times are not guaranteed. For GPU-heavy games, leave upscaling disabled.
+Work policies are `background` (Idle CPU priority and Low I/O priority) and
+`full` (Normal priority). Both can use spare CPU time on all eligible cores;
+there is no automatic core affinity cap or fixed sleep between GPU frames.
+Legacy `gentle` and `balanced` values map to `background`. `cpu_cores` is a
+compatibility field and no longer imposes an affinity limit.
+
+Use `set_work_policy(job_id, mode)` to change a live job without rescanning.
+These CPU/disk priorities do not set Vulkan queue priority or cap GPU load,
+video memory, heat or memory bandwidth. For GPU-heavy games, leave upscaling
+disabled. Automatic game/GPU-load detection is not implemented.
+
+Successful, verified files are recorded immediately in the local completion
+database. Scheduling, language, notification and batch-limit changes do not
+change output identity. Missing or modified outputs become eligible again.
+Legacy completion records are imported only when source and output evidence
+can be verified. `limit=0` means all pending files in this scan, not a folder
+watcher. Login startup retains its separate saved profile.
 
 Export preserves inputs. Archive mode moves verified previous versions into
 archive folders. OCR never justifies automatic date correction or splitting:
@@ -113,6 +173,19 @@ profile is clicked. The UI creates only a shortcut in the CURRENT USER's Startup
 folder; no elevation, machine-wide task or Windows service is used. The shortcut
 launches `--autostart` after user sign-in, not before sign-in or at power-on.
 Never install or activate this profile merely to test an integration.
+
+`get_settings()` reads those saved preferences, the Windows-derived default
+language, the separate startup profile, `autostart_active` (profile enabled and
+current-user shortcut present), and the last startup status.
+`update_settings(options, source, output, language_choice, guidance_enabled)`
+merges only supplied fields. `options` uses the normal processing schema;
+`language_choice` is `system`, `de` or `en`. These are preferences for the next
+GUI launch, not remote manipulation of a running window or job. The startup
+profile remains separate. `configure_autostart(enabled=true, scan_id=...)`
+explicitly saves a completed scan's configuration as the current user's login
+profile and creates the per-user Startup shortcut. `enabled=false` disables it.
+This requires user authorization, never elevation, and starts no work immediately.
+GUI-only window position, help overlays and theme rendering are not MCP tools.
 
 The headless runner scans and processes one saved batch per login, stores API
 jobs normally, and writes `autostart-status.json`. Its completion ledger skips

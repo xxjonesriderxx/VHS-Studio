@@ -94,14 +94,9 @@ def render(request, directory):
         'progress', progress=current/max(total, 1), label='Components · '+name))
     engine.FFMPEG = runtime.asset('media', 'bin/ffmpeg.exe')
     engine.FFPROBE = runtime.asset('media', 'bin/ffprobe.exe')
-    if cfg.get('cpu_mode') != 'full':
-        from qtgmc_limit import limit_cpu
-        import psutil
-        physical = psutil.cpu_count(logical=False) or 2
-        mode = cfg.get('cpu_mode', 'gentle')
-        cores = min(2, max(1, physical//4)) if mode == 'background' else min(4, max(1, physical-2)) if mode == 'gentle' else max(1, physical-1)
-        limit_cpu(physical_cores=cores, idle=mode in ('gentle', 'background'))
-    engine.BACKGROUND_GPU = cfg.get('cpu_mode') == 'background'
+    from work_policy import WorkPolicy
+    engine.POLICY = WorkPolicy(cfg,directory)
+    engine.refresh_policy()
     original_info = engine.probe(source)
     start, duration = sample_window(original_info['seconds'], request['start'], request['duration'])
     sample = directory/'source.mkv'

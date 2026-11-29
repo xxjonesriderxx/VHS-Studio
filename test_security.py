@@ -7,12 +7,20 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from review_store import csv_value,export
 from runtime_components import allowed_url,safe_relative
 
 
 class SecurityBoundaries(unittest.TestCase):
+    def test_frozen_runtime_can_find_embedded_components(self):
+        import runtime_components as runtime
+        with patch.object(runtime.sys,'frozen',True,create=True), \
+             patch.object(runtime,'ROOT',Path('embedded')),patch.object(runtime,'EXE_DIR',Path('external')):
+            paths=runtime.candidates('media',dict(version='fixture',packs={'media':{'sha256':'0'*64}}))
+        self.assertEqual(paths[:2],[Path('external/components/fixture/media'),Path('embedded/components/fixture/media')])
+
     def test_csv_export_preserves_raw_database_and_json(self):
         with tempfile.TemporaryDirectory(prefix='vhs-export-test-') as folder,sqlite3.connect(':memory:') as db:
             db.executescript('''

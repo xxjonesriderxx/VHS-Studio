@@ -85,7 +85,7 @@ def _file_signature(path):
 
 def _event_summary(folder):
     path = folder / "events.jsonl"
-    empty = dict(completion=None, last=None, results=[], progress=None)
+    empty = dict(completion=None, last=None, results=[], progress=None,policy=None)
     key = str(path.resolve())
     try:
         signature = _file_signature(path)
@@ -116,6 +116,8 @@ def _event_summary(folder):
                     summary["results"].append(event)
                 if kind == "progress":
                     summary["progress"] = event
+                if kind == 'policy':
+                    summary['policy']=event
         unchanged = signature == _file_signature(path)
     except FileNotFoundError:
         return empty
@@ -208,6 +210,21 @@ def signal(job_id, kind):
     return dict(job_id=job_id, requested=kind)
 
 
+def set_policy(job_id, *, mode):
+    from work_policy import normalize_mode
+    mode=normalize_mode(mode)
+    state=status(job_id)
+    if not state['running'] or state.get('completion'):
+        raise ValueError('Job has already stopped.')
+    folder=Path(state.get('control_folder',location(job_id)))
+    if not (folder/'config.json').is_file():
+        raise ValueError('The active job workspace is unavailable.')
+    policy=preferences.read_json(folder/'policy.json')
+    policy['mode']=mode
+    preferences.write_json(folder/'policy.json',policy)
+    return dict(job_id=job_id,mode=mode)
+
+
 def resume_config(job_id):
     state = status(job_id)
     ending = state.get("completion") or {}
@@ -225,5 +242,9 @@ def resume_config(job_id):
             expected=cfg.get("_source_identities",{}).get(str(path.resolve()))
             if expected is None or preferences.file_identity(path)[1:] != expected:
                 raise ValueError("A remaining source changed since this batch started; scan again.")
+    from work_policy import normalize_mode
+    policy=preferences.read_json(Path(state.get('control_folder',location(job_id)))/'policy.json')
+    if 'mode' in policy:
+        cfg['cpu_mode']=normalize_mode(policy['mode'])
     cfg.update(jobs=remaining, scan_only=False, startup=False, origin="resume")
     return cfg

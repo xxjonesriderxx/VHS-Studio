@@ -55,21 +55,23 @@ from customtkinter.windows.widgets.core_rendering import DrawEngine
 # Use the library's font-independent renderer. Selection outlines must remain
 # visible when Windows cannot register the optional shapes font.
 DrawEngine.preferred_drawing_method='polygon_shapes'
-from ui_controls import MethodChoice, WorkspaceTabs, SettingsSidebar, SettingsSlider
+from ui_controls import MethodChoice, WorkspaceTabs, SettingsSidebar, SettingsSlider, LanguageMenu
 from ui_guidance import Guidance
 from ui_theme import BG, PANEL, EDGE, TEXT, MUTED, ACCENT, SELECTED, install
 install()
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
-import psutil
 from i18n import translate, TOOLTIPS, HELP_EN, HELP_DE, OCR_PURPOSE
 from review import review_prompt
-from ui_icons import icon, language_flag
+from ui_icons import icon
 from ui_lifecycle import protect_window
 import preferences
 import archive_layout
 from app_version import VERSION
+from work_policy import normalize_mode
+from tape_progress import TapeProgress
 ctk.set_appearance_mode('dark')
+OUTPUT_PROFILES = {'av1':'AV1 · 10 Bit', 'restoration':'HEVC / H.265 · 10 Bit', 'compatible':'H.264 · 8 Bit'}
 class Tooltip:
 
     def __init__(self, widget, text):
@@ -125,12 +127,15 @@ class Studio(ctk.CTk):
         self.saved_settings = preferences.load()
         if not isinstance(self.saved_settings, dict):
             self.saved_settings = {}
-        self.language = self.saved_settings.get('language', 'de')
+        self.language_choice=self.saved_settings.get('language_choice',self.saved_settings.get('language','system'))
+        if self.language_choice not in ('de','en','system'):
+            self.language_choice='system'
+        self.language=preferences.system_language() if self.language_choice=='system' else self.language_choice
         self.title(self.t('VHS Studio · Familienaufnahmen aufbereiten'))
         area = (ctypes.c_long * 4)()
         if not ctypes.windll.user32.SystemParametersInfoW(0x30, 0, area, 0):
             area[:] = (0, 0, self.winfo_screenwidth(), self.winfo_screenheight()-48)
-        width, height = min(1200, area[2]-area[0]-32), min(800, area[3]-area[1]-32)
+        width, height = min(1200, area[2]-area[0]-32), min(880, area[3]-area[1]-32)
         self.geometry(f'{width}x{height}+{area[0]+(area[2]-area[0]-width)//2}+{area[1]+(area[3]-area[1]-height)//2}')
         self.minsize(min(980, width), min(620, height))
         self.configure(fg_color=BG)
@@ -199,11 +204,9 @@ class Studio(ctk.CTk):
         ctk.CTkButton(actions, text=self.t('Ausgabe öffnen'), image=self.folder_icon, width=152, height=36, fg_color='transparent', hover_color=EDGE, command=self.open_output).grid(row=0, column=0, padx=(0, 8))
         self.helpbutton = ctk.CTkButton(actions, text=self.t('So funktioniert’s'), image=self.help_icon, width=152, height=36, fg_color='transparent', hover_color=EDGE, command=self.help)
         self.helpbutton.grid(row=0, column=1, padx=(0, 8))
-        self.mcp_button = ctk.CTkButton(actions, text='KI / MCP' if self.language=='de' else 'AI / MCP', image=self.ai_icon, width=104, height=36, fg_color='transparent', hover_color=EDGE, command=self.show_mcp)
-        self.mcp_button.grid(row=0, column=2, padx=(0, 8))
-        self.flag = language_flag(self.language)
-        self.language_button = ctk.CTkButton(actions, text='DE' if self.language=='de' else 'EN', image=self.flag, width=88, height=36, fg_color=PANEL, hover_color=EDGE, command=self.switch_language)
-        self.language_button.grid(row=0, column=3)
+        self.settings_icon=icon('settings')
+        self.settings_button=ctk.CTkButton(actions,text=self.t('Einstellungen'),image=self.settings_icon,width=152,height=36,fg_color='transparent',hover_color=EDGE,command=self.show_settings)
+        self.settings_button.grid(row=0,column=2)
 
         # The setup scrolls independently; results and run controls stay in view.
         self.body = SettingsSidebar(self, width=312, fg_color=PANEL, corner_radius=8,
@@ -265,20 +268,24 @@ class Studio(ctk.CTk):
         run = self.section('03', 'Ausgabe und Ausführung', 4)
         run.grid_columnconfigure(0, weight=1)
         self.label(run, 'Videoformat', 12, MUTED).grid(row=0, column=0, sticky='w', pady=(0, 4))
-        self.output_profile = ctk.CTkOptionMenu(run, values=[self.t('HEVC · 10 Bit'), self.t('H.264 · kompatibel')], height=36, command=lambda _:self.invalidate())
+        self.output_profile = ctk.CTkOptionMenu(run, values=[self.t(label) for label in OUTPUT_PROFILES.values()], height=36, command=lambda _:self.invalidate())
+        self.output_profile.set(self.t(OUTPUT_PROFILES['restoration']))
         self.output_profile.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(0, 12))
-        self.cpu_names = ['Schonend', 'Ausgewogen', 'Volle Leistung', 'Hintergrund / Spielen']
-        self.label(run, 'Ressourcen', 12, MUTED).grid(row=2, column=0, sticky='w', pady=(0, 4))
-        self.cpu = ctk.CTkOptionMenu(run, values=[self.t(x) for x in self.cpu_names], height=36, command=lambda _:self.invalidate())
-        self.cpu.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(0, 12))
-        self.label(run, 'Dateien pro Lauf', 12, MUTED).grid(row=4, column=0, sticky='w')
+        self.cpu_names = ['Nebenbei', 'Schnell fertig werden']
+        self.label(run, 'Arbeitsweise', 12, MUTED).grid(row=2, column=0, sticky='w', pady=(0, 4))
+        self.cpu = ctk.CTkOptionMenu(run, values=[self.t(x) for x in self.cpu_names], height=36, command=self.policy_changed)
+        self.cpu.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(0, 8))
+        self.label(run, 'Nebenbei haben andere Apps Vorrang. Beide Arbeitsweisen nutzen freie CPU-Leistung. Die KI beansprucht zusätzlich die Grafikkarte.', 12, MUTED, wraplength=272, justify='left').grid(row=4,column=0,columnspan=2,sticky='w',pady=(0,16))
+        self.label(run, 'Auftragsumfang', 12, MUTED).grid(row=5, column=0, sticky='w', pady=(0,4))
+        self.scope=ctk.CTkOptionMenu(run,values=[self.t('Alle ausstehenden Aufnahmen'),self.t('Anzahl begrenzen')],height=36,command=self.scope_changed)
+        self.scope.grid(row=6,column=0,columnspan=2,sticky='ew',pady=(0,8))
         self.limit = ctk.CTkEntry(run, width=64, height=36)
         self.limit.insert(0, '2')
-        self.limit.grid(row=4, column=1, sticky='e')
+        self.limit.grid(row=7, column=1, sticky='e')
         self.limit.bind('<KeyRelease>', lambda e:self.invalidate())
-        self.label(run, '0 = alle', 11, MUTED).grid(row=5, column=1, sticky='e', pady=(4, 12))
-        self.autostart_button = ctk.CTkButton(run, text=self.t('Autostart einrichten'), height=32, command=self.show_autostart)
-        self.autostart_button.grid(row=6, column=0, columnspan=2, sticky='ew')
+        self.limit_label=self.label(run,'Höchstens',12,MUTED)
+        self.limit_label.grid(row=7,column=0,sticky='w')
+        self.limit.grid_remove();self.limit_label.grid_remove()
 
         center = ctk.CTkFrame(self, fg_color='transparent')
         center.grid(row=1, column=1, sticky='nsew', padx=(16, 24))
@@ -295,7 +302,6 @@ class Studio(ctk.CTk):
         self.plan_button = ctk.CTkButton(tools, text=self.t('Arbeitsplan'), width=104, height=36, fg_color='transparent', border_width=1, border_color=EDGE, command=self.show_preflight)
         self.plan_button.pack(side='left')
         ctk.CTkButton(tools, text=self.t('Läufe'), width=64, height=36, fg_color='transparent', command=self.show_jobs).pack(side='right')
-        ctk.CTkButton(tools, text=self.t('Komponenten'), width=112, height=36, fg_color='transparent', command=self.show_components).pack(side='right')
         self.tabs = WorkspaceTabs(center, fg_color=PANEL, anchor='nw',
             segmented_button_fg_color=PANEL, segmented_button_unselected_color=PANEL,
             segmented_button_unselected_hover_color=EDGE,
@@ -319,6 +325,8 @@ class Studio(ctk.CTk):
         style.configure('VHS.Treeview', background=BG, foreground=TEXT, fieldbackground=BG, borderwidth=0, bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE, relief='flat', rowheight=32, font=('Inter', 11))
         style.layout('VHS.Treeview', [('Treeview.treearea', {'sticky':'nswe'})])
         style.configure('VHS.Treeview.Heading', background=PANEL, foreground=MUTED, font=('Inter', 10), relief='flat')
+        style.map('VHS.Treeview.Heading', background=[('pressed', SELECTED), ('active', EDGE)],
+                  foreground=[('pressed', TEXT), ('active', TEXT)], relief=[('pressed', 'flat')])
         style.map('VHS.Treeview', background=[('selected', SELECTED)], foreground=[('selected', TEXT)])
         self.tree = ttk.Treeview(queue_tab, columns=('name', 'length', 'action', 'status'), show='headings', style='VHS.Treeview', height=4)
         for key, title, width in [('name', self.t('Aufnahme'), 200), ('length', self.t('Dauer'), 72), ('action', self.t('Bearbeitung'), 190), ('status', 'Status', 100)]:
@@ -364,13 +372,10 @@ class Studio(ctk.CTk):
         self.status.grid(row=0, column=0, sticky='w')
         self.detail = self.label(footer, self.t('Benötigte Komponenten werden bei erster Nutzung geprüft. Quellen bleiben beim Export erhalten.'), 11, MUTED, wraplength=480, justify='left')
         self.detail.grid(row=1, column=0, sticky='w', pady=(3, 8))
-        self.progress = ctk.CTkProgressBar(footer, height=3, progress_color=ACCENT, fg_color=EDGE)
+        self.progress = TapeProgress(footer, height=88, progress_color=ACCENT, fg_color=BG)
         self.progress.set(0)
         self.progress.grid(row=2, column=0, sticky='ew', padx=(0, 18))
-        self.notifications=ctk.CTkCheckBox(footer,text=self.t('Windows-Benachrichtigungen'),font=('Inter',11),
-            checkbox_width=15,checkbox_height=15,fg_color=ACCENT,checkmark_color=BG,command=self.save_settings)
-        self.notifications.select()
-        self.notifications.grid(row=3,column=0,sticky='w',pady=(9,0))
+        self.notifications=tk.BooleanVar(value=True)
         buttons = ctk.CTkFrame(footer, fg_color='transparent')
         buttons.grid(row=0, column=1, rowspan=3, sticky='e')
         self.scan_button = ctk.CTkButton(buttons, text=self.t('Dateien prüfen'), width=135, height=44, fg_color=EDGE, hover_color='#48443e', command=self.scan)
@@ -381,32 +386,106 @@ class Studio(ctk.CTk):
         self.stop_button.grid(row=1, column=1, sticky='e', pady=(5, 0))
         self.pause_button = ctk.CTkButton(buttons, text=self.t('Nach Video pausieren'), width=160, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
         self.pause_button.grid(row=1, column=0, sticky='w', pady=(5, 0))
-        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.cpu, self.rate, self.language_button, self.autostart_button,self.notifications,self.output_profile,self.ocr_options_button]
+        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.scope, self.rate, self.output_profile,self.ocr_options_button]
         self.tooltips = []
         self.tooltips.append(Tooltip(self.source_button, self.t('Aufnahmeordner wählen')))
         self.tooltips.append(Tooltip(self.output_button, self.t('Ausgabeordner wählen')))
         for name in ('source', 'output', 'mode', 'deint', 'method', 'replace', 'upscale', 'ocr', 'limit'):
             self.tooltips.append(Tooltip(getattr(self, name), TOOLTIPS[name][0 if self.language == 'de' else 1]))
         self.tooltips.append(Tooltip(self.ocr_hint, TOOLTIPS['ocr'][0 if self.language == 'de' else 1]))
-        cpu_de = 'Schonend: niedrige Priorität, höchstens 4 physische Kerne und möglichst 2 Kerne für andere Apps frei. Ausgewogen: ein Kern frei, leicht niedrigere Priorität. Volle Leistung: alle verfügbaren Kerne. GPU-Auslastung wird dadurch nicht begrenzt.'
-        cpu_en = 'Gentle: Idle priority, at most 4 physical cores, leaving 2 cores for other apps where possible. Balanced: leaves one core free at Below Normal priority. Full speed: all available cores. This does not cap GPU load.'
-        cpu_de += '\nHintergrund / Spielen: bis zu 2 physische Kerne, Idle-Priorität und Pausen zwischen KI-Bildern. Keine Garantie für ruckelfreies Spielen; GPU-Spitzen und Speicherbedarf bleiben möglich.'
-        cpu_en += '\nBackground / Gaming: up to 2 physical cores, Idle priority and pauses between AI frames. No guarantee of uninterrupted gaming; GPU spikes and memory usage remain possible.'
-        physical = psutil.cpu_count(logical=False) or 1
-        hardware = f'\nCPU: {physical} physical / {psutil.cpu_count()} logical'
-        self.cpu_texts = (cpu_de + hardware, cpu_en + hardware)
-        self.tooltips.append(Tooltip(self.cpu, (cpu_de if self.language == 'de' else cpu_en) + hardware))
+        self.cpu_texts = (
+            'Nebenbei: niedrige CPU- und Datenträgerpriorität, ohne feste Kernbegrenzung. Freie Rechenzeit bleibt nutzbar. Schnell fertig werden: normale Priorität. Eine niedrige CPU-Priorität begrenzt weder GPU-Last noch Grafikspeicher. Die Arbeitsweise kann auch im laufenden Auftrag geändert werden.',
+            'In the background: low CPU and disk priority, with no fixed core limit. Spare CPU time remains available. Finish quickly: normal priority. Low CPU priority does not limit GPU load or video memory. You can change this while a job is running.')
+        self.tooltips.append(Tooltip(self.cpu,self.cpu_texts[0 if self.language=='de' else 1]))
+        self.tooltips.append(Tooltip(self.settings_button,self.t('Einstellungen')))
         for widget, key in ((self.rate, 'rate'), (self.copy_data_button, 'copydata'), (self.copy_prompt_button, 'copyprompt')):
             self.tooltips.append(Tooltip(widget, TOOLTIPS[key][0 if self.language == 'de' else 1]))
-        self.tooltips.append(Tooltip(self.language_button, 'Switch to English' if self.language == 'de' else 'Zu Deutsch wechseln'))
-        self.tooltips.append(Tooltip(self.mcp_button, 'Direkte KI-Steuerung über MCP' if self.language == 'de' else 'Direct AI control through MCP'))
-        self.tooltips.append(Tooltip(self.output_profile,self.t('HEVC ist H.265. Die 10-Bit-Ausgabe speichert feinere Helligkeitsabstufungen. H.264 ist auf älteren Geräten oft leichter abspielbar.')))
-        self.bind_all('<FocusIn>', self.ensure_focus_visible, add='+')
+        self.tooltips.append(Tooltip(self.output_profile,self.t('AV1 und HEVC/H.265 speichern 10 Bit, H.264 speichert 8 Bit. 10 Bit bewahren feinere Farb- und Helligkeitsabstufungen nach der Bearbeitung; sie ergänzen keine aufgenommenen VHS-Details und bedeuten kein HDR. AV1 kann effizienter komprimieren, benötigt aber meist mehr Rechenzeit. H.264 ist auf älteren Geräten oft leichter abspielbar.')))
+        for sequence in ('<Tab>', '<Shift-Tab>'):
+            self.bind(sequence, lambda event:self.after_idle(self.ensure_focus_visible), add='+')
         self.after(50, lambda: self.focus_force())
 
-    def ensure_focus_visible(self, event):
-        """Keyboard navigation scrolls focused controls into the visible body."""
-        widget = event.widget
+    def work_mode(self):
+        return 'full' if self.cpu.get()==self.t('Schnell fertig werden') else 'background'
+
+    def policy_changed(self, value=None):
+        if self.proc and not self.scanning:
+            import local_jobs
+            try:
+                if self.active_job_id:
+                    local_jobs.set_policy(self.active_job_id, mode=self.work_mode())
+                elif self.temp:
+                    preferences.write_json(self.temp/'policy.json', dict(mode=self.work_mode()))
+                self.write(self.t('Arbeitsweise für den laufenden Auftrag geändert.'))
+            except (OSError,ValueError) as error:
+                messagebox.showerror(self.t('Arbeitsweise'),str(error),parent=self)
+                return
+        self.save_settings()
+
+    def scope_changed(self, value=None):
+        limited=self.scope.get()==self.t('Anzahl begrenzen')
+        for widget in (self.limit,self.limit_label):
+            widget.grid() if limited else widget.grid_remove()
+        self.invalidate()
+
+    def show_settings(self, *, geometry=None, scroll=0):
+        dialog=protect_window(ctk.CTkToplevel(self))
+        dialog.title(self.t('Einstellungen'))
+        dialog._vhs_keep_position = geometry is not None
+        dialog.geometry(geometry or '680x700');dialog.minsize(620,540);dialog.transient(self)
+        body=ctk.CTkScrollableFrame(dialog,fg_color=BG)
+        body.pack(fill='both',expand=True,padx=20,pady=(20,12))
+        body.grid_columnconfigure(0,weight=1)
+        self.label(body,'Allgemein',20).grid(row=0,column=0,sticky='w',padx=12,pady=(8,16))
+        language_row=ctk.CTkFrame(body,fg_color='transparent')
+        language_row.grid(row=1,column=0,sticky='ew',padx=12,pady=(0,8))
+        language_row.grid_columnconfigure(0,weight=1)
+        self.label(language_row,'Sprache',14).grid(row=0,column=0,sticky='w')
+        choices={self.t('Systemsprache'):'system','Deutsch':'de','English':'en'}
+        def change_language(value):
+            selected=choices[value]
+            target=preferences.system_language() if selected=='system' else selected
+            position=dialog.geometry();offset=body._parent_canvas.yview()[0]
+            dialog.destroy()
+            self.switch_language(target,choice=selected)
+            self.show_settings(geometry=position,scroll=offset)
+        language=LanguageMenu(language_row,choices=choices,system_language=preferences.system_language(),width=230,height=36,command=change_language)
+        language.set(next(label for label,code in choices.items() if code==self.language_choice))
+        language.grid(row=0,column=1,sticky='e')
+        self.label(body,'Systemsprache: Deutsch bei deutscher Windows-Anzeige, sonst Englisch. Eine eigene Auswahl bleibt gespeichert.',12,MUTED,wraplength=540,justify='left').grid(row=2,column=0,sticky='w',padx=12,pady=(0,20))
+        notifications=ctk.CTkCheckBox(body,text=self.t('Windows-Benachrichtigungen'),variable=self.notifications,command=self.save_settings)
+        notifications.grid(row=3,column=0,sticky='w',padx=12,pady=(0,12))
+        introduction=tk.BooleanVar(value=self.guidance.enabled)
+        def update_intro():
+            self.guidance.enabled=introduction.get();self.save_settings()
+        ctk.CTkCheckBox(body,text=self.t('Neue Funktionen beim ersten Öffnen kurz erklären'),variable=introduction,command=update_intro).grid(row=4,column=0,sticky='w',padx=12,pady=(0,12))
+        ctk.CTkButton(body,text=self.t('Einführung erneut anzeigen'),command=lambda:(self.guidance.reset(),dialog.destroy(),self.guidance.show('welcome',force=True)),fg_color=EDGE).grid(row=5,column=0,sticky='w',padx=12,pady=(0,24))
+        self.label(body,'Beim Anmelden weiterarbeiten',20).grid(row=6,column=0,sticky='w',padx=12,pady=(0,8))
+        profile=preferences.read_json(preferences.state_dir()/'autostart.json')
+        enabled=bool(profile.get('enabled'))
+        text=self.t('Autostart ist aktiv' if enabled else 'Autostart ist ausgeschaltet')
+        self.label(body,text,13,MUTED).grid(row=7,column=0,sticky='w',padx=12)
+        self.label(body,'Verwendet eine gespeicherte Kopie des Auftrags. Änderungen am aktuellen Auftrag werden erst mit »Profil übernehmen« für den Autostart gespeichert.',13,MUTED,wraplength=540,justify='left').grid(row=8,column=0,sticky='w',padx=12,pady=(4,12))
+        if enabled:
+            cfg=profile.get('config',{})
+            self.label(body,str(cfg.get('source',''))+' → '+str(cfg.get('output','')),12,MUTED,wraplength=540,justify='left').grid(row=9,column=0,sticky='w',padx=12,pady=(0,12))
+        ctk.CTkButton(body,text=self.t('Autostart einrichten'),command=lambda:(dialog.destroy(),self.show_autostart()),fg_color=EDGE).grid(row=10,column=0,sticky='w',padx=12,pady=(0,24))
+        self.label(body,'Anbindung und Komponenten',20).grid(row=11,column=0,sticky='w',padx=12,pady=(0,12))
+        row=ctk.CTkFrame(body,fg_color='transparent');row.grid(row=12,column=0,sticky='ew',padx=12,pady=(0,12))
+        ctk.CTkButton(row,text='KI / MCP' if self.language=='de' else 'AI / MCP',image=self.ai_icon,command=lambda:(dialog.destroy(),self.show_mcp()),width=160).pack(side='left',padx=(0,12))
+        ctk.CTkButton(row,text=self.t('Komponenten'),command=lambda:(dialog.destroy(),self.show_components()),width=160).pack(side='left')
+        self.label(body,f'VHS Studio · v{VERSION} · MIT',12,MUTED).grid(row=13,column=0,sticky='w',padx=12,pady=(12,8))
+        ctk.CTkButton(dialog,text=self.t('Schließen'),command=dialog.destroy,width=120).pack(anchor='e',padx=24,pady=(0,20))
+
+        dialog.after_idle(lambda:body._parent_canvas.yview_moveto(scroll))
+
+    def selected_output_profile(self):
+        return next((key for key,label in OUTPUT_PROFILES.items()
+                     if self.output_profile.get()==self.t(label)), 'restoration')
+
+    def ensure_focus_visible(self, event=None):
+        """Only explicit keyboard traversal reveals offscreen controls."""
+        widget = event.widget if event is not None else self.focus_get()
         parent = widget
         while parent is not None and parent is not self.body:
             parent = getattr(parent, 'master', None)
@@ -583,17 +662,17 @@ class Studio(ctk.CTk):
         archive = self.mode.get() == self.t('Familienarchiv fortführen')
         if not archive and source.resolve() == output.resolve():
             raise ValueError(self.t('Für den Export bitte einen anderen Ausgabeordner wählen.'))
-        limit = int(self.limit.get())
-        if limit < 0:
-            raise ValueError(self.t('Dateibegrenzung muss 0 oder größer sein.'))
+        limit = int(self.limit.get()) if self.scope.get()==self.t('Anzahl begrenzen') else 0
+        if self.scope.get()==self.t('Anzahl begrenzen') and limit < 1:
+            raise ValueError(self.t('Mindestens eine Aufnahme wählen oder »Alle ausstehenden Aufnahmen« verwenden.'))
         options = dict(deinterlace=bool(self.deint.get()), replace=bool(self.replace.get()), upscale=bool(self.upscale.get()), ocr=bool(self.ocr.get()))
         if not any(options.values()):
             raise ValueError(self.t('Bitte mindestens eine Bearbeitung aktivieren.'))
         options.update(notifications=bool(self.notifications.get()),language=self.language,
-            output_profile='compatible' if self.output_profile.get()==self.t('H.264 · kompatibel') else 'restoration')
+            output_profile=self.selected_output_profile())
         if self.ocr_profile is not None:
             options['ocr_profile'] = self.ocr_profile
-        return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, gentle=self.cpu.get() == self.t('Schonend'), cpu_mode=dict(zip([self.t(x) for x in self.cpu_names], ['gentle', 'balanced', 'full', 'background']))[self.cpu.get()], ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
+        return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, cpu_mode=self.work_mode(), ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
 
     def launch(self, cfg, scan):
         if self.preview_dialog and self.preview_dialog.winfo_exists():
@@ -630,6 +709,7 @@ class Studio(ctk.CTk):
             self.progress.start()
         else:
             self.progress.set(0)
+            self.progress.start()
 
     def scan(self):
         try:
@@ -656,7 +736,11 @@ class Studio(ctk.CTk):
 
     def handle_event(self, event):
         kind = event['event']
-        if kind == 'registered':
+        if kind == 'policy':
+            self.write(self.t('Arbeitsweise')+': '+self.t('Nebenbei' if event['mode']=='background' else 'Schnell fertig werden'))
+            if event.get('warnings'):
+                self.write(self.t('Priorität konnte nicht vollständig angewendet werden: ')+', '.join(event['warnings']))
+        elif kind == 'registered':
             self.active_job_id = event['job_id']
         elif kind == 'warning':
             self.run_warnings.append(event['message'])
@@ -692,6 +776,8 @@ class Studio(ctk.CTk):
             self.workspaces.append(Path(event['path']))
         elif kind == 'progress':
             self.progress.set(event['progress'])
+            if event['progress'] < 1:
+                self.progress.start()
             self.detail.configure(text=self.t(f'{event['label']}  ·  {event['progress'] * 100:.0f} %'))
             self.publishing = event['label'] == self.t('Prüfsumme und Ablage')
             self.stop_button.configure(state='disabled' if self.publishing else 'normal')
@@ -702,6 +788,7 @@ class Studio(ctk.CTk):
             self.publishing = False
         elif kind == 'done':
             self.finished = True
+            self.progress.configure(mode='determinate')
             self.progress.set(1)
             self.status.configure(text=self.t(f'Fertig · {event['total'] - event['failed']} erfolgreich, {event['failed']} Fehler.'))
             self.detail.configure(text=self.t('Fertig mit Hinweisen · bitte das Protokoll prüfen.') if self.run_warnings else self.t('Ausgabe und Laufprotokoll liegen im Zielordner.'))
@@ -827,8 +914,13 @@ class Studio(ctk.CTk):
         formatted = f'{rate:g}'.replace('.', ',') if self.language == 'de' else f'{rate:g}'
         self.rate_label.configure(text=self.t('Scan-Raster') + f' · {formatted} ' + self.t('Bild/s'))
 
-    def switch_language(self):
-        if self.proc:
+    def switch_language(self, language=None, *, choice=None):
+        target=language or ('en' if self.language=='de' else 'de')
+        if target not in ('de','en'):
+            raise ValueError('Unknown interface language.')
+        self.language_choice=choice or target
+        if target==self.language:
+            self.save_settings()
             return
         from i18n import EN
         inverse = {value:key for key,value in EN.items()}
@@ -844,12 +936,12 @@ class Studio(ctk.CTk):
             return self.t(text)
         old_tabs = list(self.tabs._name_list)
         current_tab = self.tabs.get()
-        selections = [(widget, canonical(widget.get())) for widget in (self.mode, self.cpu, self.output_profile)]
-        self.language = 'en' if self.language == 'de' else 'de'
+        selections = [(widget, canonical(widget.get())) for widget in (self.mode, self.cpu, self.output_profile,self.scope)]
+        self.language=target
         # Update existing widgets in one event-loop turn. Preserve layout,
         # focus, entries, selected rows, logs and the prepared queue.
         def visit(widget):
-            if widget in (self.language_button, self.review_workspace, self.tape_card) or isinstance(widget, ctk.CTkToplevel):
+            if widget in (self.review_workspace, self.tape_card) or isinstance(widget, ctk.CTkToplevel):
                 return
             for option in ('text', 'placeholder_text'):
                 try:
@@ -880,9 +972,6 @@ class Studio(ctk.CTk):
         self.tabs._segmented_button.grid_configure(sticky='ew')
         for widget, value in selections:
             widget.set(trans(value))
-        self.flag = language_flag(self.language)
-        self.language_button.configure(text='DE' if self.language=='de' else 'EN', image=self.flag)
-        self.mcp_button.configure(text='KI / MCP' if self.language=='de' else 'AI / MCP')
         self.update_rate_label(self.rate.get())
         self.title(self.t('VHS Studio · Familienaufnahmen aufbereiten'))
         for tooltip in self.tooltips:
@@ -890,24 +979,20 @@ class Studio(ctk.CTk):
             tooltip.text=trans(tooltip.text)
             if tooltip.widget is self.cpu:
                 tooltip.text=self.cpu_texts[0 if self.language=='de' else 1]
-            elif tooltip.widget is self.language_button:
-                tooltip.text='Switch to English' if self.language=='de' else 'Zu Deutsch wechseln'
-            elif tooltip.widget is self.mcp_button:
-                tooltip.text='Direkte KI-Steuerung über MCP' if self.language=='de' else 'Direct AI control through MCP'
         self.review_workspace.set_language(self.language)
         self.tape_card.set_language(self.language)
         self.guidance.refresh_language()
         self.save_settings()
 
     def settings_snapshot(self):
-        return dict(language=self.language, source=self.source.get(), output=self.output.get(),
+        return dict(language=self.language, language_choice=self.language_choice,source=self.source.get(), output=self.output.get(),
             **self.guidance.snapshot(),
             archive=self.mode.get()==self.t('Familienarchiv fortführen'), method=self.method.get(),
             **{k:bool(getattr(self,k).get()) for k in ('deint','replace','upscale','ocr','recursive','notifications')},
-            output_profile='compatible' if self.output_profile.get()==self.t('H.264 · kompatibel') else 'restoration',
+            output_profile=self.selected_output_profile(),
             ocr_profile=self.ocr_profile,
-            limit=self.limit.get(), rate=round(self.rate.get()),
-            cpu=[self.t(x) for x in self.cpu_names].index(self.cpu.get()))
+            limit=self.limit.get() if self.scope.get()==self.t('Anzahl begrenzen') else '0', max_files=self.limit.get(), rate=round(self.rate.get()),
+            cpu_mode=self.work_mode())
 
     def restore_settings(self, saved):
         if not saved:
@@ -918,14 +1003,21 @@ class Studio(ctk.CTk):
                 widget.delete(0,'end')
                 if str(saved[key]):
                     widget.insert(0,str(saved[key]))
-        self.output_profile.set(self.t('H.264 · kompatibel') if saved.get('output_profile')=='compatible' else self.t('HEVC · 10 Bit'))
+        self.output_profile.set(self.t(OUTPUT_PROFILES.get(saved.get('output_profile'), OUTPUT_PROFILES['restoration'])))
         self.mode.set(self.t('Familienarchiv fortführen') if saved.get('archive') else self.t('In Ausgabeordner exportieren'))
         if saved.get('method') in ('QTGMC','BWDIF'):
             self.method.set(saved['method'])
-        for name in ('deint','replace','upscale','ocr','recursive','notifications'):
+        for name in ('deint','replace','upscale','ocr','recursive'):
             if name in saved:
                 getattr(self,name).select() if saved[name] else getattr(self,name).deselect()
-        self.cpu.set(self.t(self.cpu_names[max(0,min(3,int(saved.get('cpu',0))))]))
+        self.notifications.set(bool(saved.get('notifications',True)))
+        mode=normalize_mode(saved.get('cpu_mode') or ('full' if saved.get('cpu')==2 else 'background'))
+        self.cpu.set(self.t(self.cpu_names[1 if mode=='full' else 0]))
+        limited=str(saved.get('limit','0')) not in ('0','')
+        self.scope.set(self.t('Anzahl begrenzen' if limited else 'Alle ausstehenden Aufnahmen'))
+        if not limited:
+            self.limit.delete(0,'end');self.limit.insert(0,str(saved.get('max_files','2')))
+        self.scope_changed(self.scope.get())
         self.rate.set(max(0,min(4,int(saved.get('rate',2)))))
         self.mode_changed(self.mode.get())
         self.rate_changed(self.rate.get())

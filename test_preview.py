@@ -71,12 +71,14 @@ class PreviewTests(unittest.TestCase):
                 target.write_bytes(b'temporary')
                 writes.append(args)
             forbidden = AssertionError('Preview attempted archive/OCR work')
-            with patch.multiple(engine, STOP_FILE=None, FFMPEG='ffmpeg', FFPROBE='ffprobe', BACKGROUND_GPU=False), \
+            with patch.multiple(engine, STOP_FILE=None, FFMPEG='ffmpeg', FFPROBE='ffprobe', POLICY=None), \
                  patch('runtime_components.prepare') as prepare, patch('runtime_components.asset', return_value=Path('ffmpeg')), \
                  patch.object(engine, 'probe', side_effect=[original, excerpt, result, final]), \
                  patch.object(engine, 'run_encoder', side_effect=encode), patch.object(engine, 'validate'), \
                  patch.object(engine, 'process_job', side_effect=forbidden), patch.object(engine, 'publish', side_effect=forbidden), \
-                 patch.object(engine, 'ocr_scan', side_effect=forbidden):
+                 patch.object(engine, 'ocr_scan', side_effect=forbidden), \
+                 patch('work_policy.WorkPolicy') as work_policy:
+                work_policy.return_value.status={}
                 output = preview.render(dict(source=str(source), start=4, duration=10,
                     config=dict(deinterlace=True, upscale=False, ocr=True, archive=True, method='BWDIF', cpu_mode='full', output_profile='compatible')), work)
             self.assertEqual(source.read_bytes(), b'unchanged input')
@@ -85,6 +87,8 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual((output['width'],output['height']),(1536,576))
             self.assertFalse(prepare.call_args.args[0]['ocr'])
             self.assertFalse(prepare.call_args.args[0]['archive'])
+            self.assertEqual(work_policy.call_args.args,(prepare.call_args.args[0],work))
+            work_policy.return_value.refresh.assert_called()
             self.assertIn('bwdif=mode=send_field:parity=bff:deint=all', writes[1])
             self.assertIn('libx264', writes[1])
             self.assertFalse(list(work.glob('*.sqlite*')))
@@ -139,6 +143,24 @@ class PlayerViewportTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('VHS_STUDIO_TEST_VIDEO'), 'Set VHS_STUDIO_TEST_VIDEO to an explicitly approved local test video.')
 class LocalMediaTests(unittest.TestCase):
+    def test_actual_av1_ten_bit_clip_decodes_to_end(self):
+        import subprocess
+        import engine
+        source=Path(os.environ['VHS_STUDIO_TEST_VIDEO']).resolve()
+        before=(source.stat().st_size,source.stat().st_mtime_ns)
+        with tempfile.TemporaryDirectory(prefix='vhs-av1-check-') as directory:
+            target=Path(directory)/'av1.mp4'
+            subprocess.run([str(engine.FFMPEG),'-nostdin','-v','error','-ss','1','-i',str(source),
+                '-t','1','-vf','bwdif=mode=send_field:parity=auto:deint=all',
+                *engine.encode_options(profile='av1'),str(target)],check=True,capture_output=True,timeout=90)
+            info=engine.probe(target)
+            self.assertEqual(info['video']['codec_name'],'av1')
+            self.assertEqual(info['video']['pix_fmt'],'yuv420p10le')
+            self.assertAlmostEqual(info['seconds'],1,delta=.12)
+            subprocess.run([str(engine.FFMPEG),'-nostdin','-v','error','-xerror','-i',str(target),
+                '-f','null','-'],check=True,capture_output=True,timeout=30)
+        self.assertEqual(before,(source.stat().st_size,source.stat().st_mtime_ns))
+
     def test_actual_bwdif_preview_has_matching_timing_and_cleanup(self):
         source = Path(os.environ['VHS_STUDIO_TEST_VIDEO']).resolve()
         before = (source.stat().st_size, source.stat().st_mtime_ns)

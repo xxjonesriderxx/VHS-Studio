@@ -7,6 +7,11 @@ import preflight
 
 
 class PlanTests(unittest.TestCase):
+    def test_av1_plan_names_the_actual_bit_depth(self):
+        with patch.object(preflight,'components_text',return_value='Components'):
+            text=preflight.report(dict(self.cfg,output_profile='av1'),[self.job],'en')
+        self.assertIn('Output: AV1 / 10 bit / AAC',text)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import local_jobs
+import preferences
 from archive_pass import document
 from engine import encode_options
 
@@ -65,10 +66,14 @@ class LocalJobs(unittest.TestCase):
     def test_profiles_and_archive_pass_are_explicit_and_portable(self):
         restoration=encode_options()
         compatible=encode_options(profile="compatible")
+        av1=encode_options('fixture',profile='av1')
         self.assertIn("libx265",restoration);self.assertIn("yuv420p10le",restoration)
         self.assertIn("libx264",compatible);self.assertIn("yuv420p",compatible)
         self.assertNotIn("hvc1",compatible)
         self.assertIn("+faststart",compatible)
+        self.assertIn('libaom-av1',av1);self.assertIn('yuv420p10le',av1)
+        self.assertNotIn('hvc1',av1)
+        self.assertIn('+faststart',av1);self.assertIn('comment=fixture',av1)
         with self.assertRaises(ValueError):encode_options(profile="unknown")
         info=dict(seconds=2,video=dict(width=720,height=576))
         config=dict(method="BWDIF",deinterlace=True,output_profile="compatible",source="private-source",output="private-output")
@@ -77,6 +82,18 @@ class LocalJobs(unittest.TestCase):
         self.assertNotIn("private-source",text);self.assertNotIn("private-output",text)
         self.assertEqual(data["source"]["filename"],"source.mkv")
         self.assertEqual(data["processing"]["output_profile"],"compatible")
+
+    def test_priority_change_preserves_config_and_is_retained_on_resume(self):
+        record,mirror,source,workspace=self.register()
+        config=preferences.read_json(workspace/'config.json')
+        local_jobs.set_policy(record['id'],mode='full')
+        self.assertEqual(preferences.read_json(workspace/'config.json'),config)
+        self.assertEqual(preferences.read_json(workspace/'policy.json'),dict(mode='full'))
+        mirror.write(json.dumps(dict(event='policy',mode='full',cpu_applied=True,io_applied=True,warnings=[]))+'\n')
+        mirror.write(json.dumps(dict(event='paused',next_index=1,remaining=1))+'\n');mirror.flush()
+        with patch.object(FakeProcess,'is_running',return_value=False):
+            self.assertEqual(local_jobs.resume_config(record['id'])['cpu_mode'],'full')
+        self.assertEqual(local_jobs.status(record['id'])['policy']['mode'],'full')
 
 
 if __name__=="__main__":unittest.main()

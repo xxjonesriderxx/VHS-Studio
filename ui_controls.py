@@ -5,6 +5,44 @@ import ctypes
 from ui_theme import BG, TEXT, MUTED, ACCENT, SELECTED, EDGE
 
 
+class LanguageMenu(ctk.CTkOptionMenu):
+    """Actual flag images also work on Windows without emoji-font support."""
+    def __init__(self, parent, *, choices, system_language, **kwargs):
+        from PIL import Image, ImageDraw, ImageTk
+        super().__init__(parent, values=list(choices), **kwargs)
+        self._flags = {}
+        for label,code in choices.items():
+            code = system_language if code == 'system' else code
+            image = Image.new('RGB', (60,40), '#19325b')
+            draw = ImageDraw.Draw(image)
+            if code == 'de':
+                for y,color in ((0,'#171717'),(14,'#c73738'),(27,'#edbc45')):
+                    draw.rectangle((0,y,60,y+13),fill=color)
+            else:
+                for line in ((0,0,60,40),(0,40,60,0)):
+                    draw.line(line,fill='#f4f0e8',width=10)
+                    draw.line(line,fill='#c73738',width=4)
+                draw.rectangle((23,0,37,40),fill='#f4f0e8')
+                draw.rectangle((0,13,60,27),fill='#f4f0e8')
+                draw.rectangle((26,0,34,40),fill='#c73738')
+                draw.rectangle((0,16,60,24),fill='#c73738')
+            size = (round(self._apply_widget_scaling(24)),round(self._apply_widget_scaling(16)))
+            self._flags[label] = ImageTk.PhotoImage(image.resize(size,Image.Resampling.LANCZOS),master=self)
+        for index,label in enumerate(choices):
+            self._dropdown_menu.entryconfigure(index,image=self._flags[label],compound='left')
+        self.set(self.get())
+
+    def set(self, value):
+        super().set(value)
+        if hasattr(self,'_flags'):
+            self._text_label.configure(image=self._flags.get(value,''),compound='left',padx=6)
+
+    def _dropdown_callback(self, value):
+        self.set(value)
+        if self._command is not None:
+            self._command(value)
+
+
 class MethodChoice(ctk.CTkFrame):
     def __init__(self, parent, values, command=None):
         super().__init__(parent, fg_color='transparent', height=34)

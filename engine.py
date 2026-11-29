@@ -27,9 +27,23 @@ JOB_EVENTS = None
 STOP_FILE = None
 OCR_RATE = 1.0
 OCR_PROFILE = None
-BACKGROUND_GPU = False
+POLICY = None
+_POLICY_REPORTED = None
+
+
+def refresh_policy():
+    global _POLICY_REPORTED
+    if POLICY:
+        POLICY.refresh()
+        status=POLICY.status
+        key=(status.get('mode'),status.get('cpu_applied'),status.get('io_applied'),tuple(status.get('warnings',[])))
+        if key!=_POLICY_REPORTED:
+            _POLICY_REPORTED=key
+            emit('policy',**status)
 
 def check_cancel():
+    if POLICY:
+        refresh_policy()
     if STOP_FILE and STOP_FILE.exists():
         raise InterruptedError("Vom Benutzer abgebrochen.")
 
@@ -109,8 +123,12 @@ def discover(cfg):
                     actions.append("Datums-OCR")
                 if not actions:
                     continue
-                jobs.append(dict(path=str(path), input=str(actual), relative=str(path.relative_to(source)), name=name,
-                                 seconds=info["seconds"], action=" → ".join(actions), replace=replacement))
+                job=dict(path=str(path), input=str(actual), relative=str(path.relative_to(source)), name=name,
+                         seconds=info["seconds"], action=" → ".join(actions), replace=replacement)
+                import preferences
+                if preferences.is_complete(cfg,job):
+                    continue
+                jobs.append(job)
                 emit("scan", count=len(jobs), name=name)
             except Exception as exc:
                 errors.append(f"{name}: {exc}")
@@ -119,11 +137,15 @@ def discover(cfg):
 
 def encode_options(comment="", profile=None):
     profile = profile or "restoration"
-    if profile not in ("restoration", "compatible"):
+    if profile not in ("av1", "restoration", "compatible"):
         raise ValueError("Unknown output profile.")
-    args = (["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
-            if profile == "compatible" else
-            ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"])
+    if profile == "av1":
+        args = ["-c:v", "libaom-av1", "-cpu-used", "6", "-crf", "24", "-b:v", "0",
+                "-row-mt", "1", "-pix_fmt", "yuv420p10le"]
+    elif profile == "compatible":
+        args = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+    else:
+        args = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"]
     args += [
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
     return args + (["-metadata", "comment=" + comment] if comment else [])
@@ -133,6 +155,8 @@ def run_encoder(args, seconds, label):
         with subprocess.Popen([str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-progress", "pipe:1", *map(str,args)],
                               stdout=subprocess.PIPE, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
             for line in iter(proc.stdout.readline, b""):
+                if POLICY:
+                    refresh_policy()
                 if STOP_FILE and STOP_FILE.exists():
                     proc.kill()
                     proc.wait()
@@ -226,16 +250,7 @@ def upscale(source, target, info, profile=None):
                             raise ValueError("Unvollständiges Videobild.")
                         incoming = wrapped.UPSCALEImage(data,width,height,3)
                         outgoing = wrapped.UPSCALEImage(bytes(size*4),width*2,height*2,3)
-                        started = time.monotonic()
                         net.process(incoming,outgoing)
-                        if BACKGROUND_GPU:
-                            # Pace submission, not a GPU utilization guarantee.
-                            remaining = (time.monotonic() - started) * 3
-                            while remaining > 0:
-                                check_cancel()
-                                pause = min(.1, remaining)
-                                time.sleep(pause)
-                                remaining -= pause
                         enc.stdin.write(outgoing.get_data())
                         count += 1
                         if count % 10 == 0:
@@ -459,7 +474,7 @@ def process_job(cfg,job,logdir,db):
     return str(current)
 
 def worker(config,event_file):
-    global EVENTS, JOB_EVENTS, STOP_FILE, OCR_RATE, OCR_PROFILE, BACKGROUND_GPU, FFMPEG, FFPROBE
+    global EVENTS, JOB_EVENTS, STOP_FILE, OCR_RATE, OCR_PROFILE, POLICY, _POLICY_REPORTED, FFMPEG, FFPROBE
     import psutil
     EVENTS=open(event_file,"a",encoding="utf8",buffering=1)
     JOB_EVENTS=None
@@ -471,7 +486,10 @@ def worker(config,event_file):
             send(title_de if de else title_en,body_de if de else body_en)
     STOP_FILE=Path(config).parent/"stop"
     OCR_RATE=float(cfg.get("ocr_rate",1.0))
-    BACKGROUND_GPU = cfg.get('cpu_mode') == 'background'
+    from work_policy import WorkPolicy
+    POLICY=WorkPolicy(cfg,Path(config).parent)
+    _POLICY_REPORTED=None
+    POLICY.refresh()
     if OCR_RATE not in (.25,.5,1,2,4):
         raise ValueError("Ungültiges OCR-Raster.")
     try:
@@ -480,6 +498,7 @@ def worker(config,event_file):
         from local_jobs import register
         record, JOB_EVENTS = register(config, event_file)
         emit("registered",job_id=record["id"])
+        refresh_policy()
         notify('VHS Studio · Autostart gestartet' if cfg.get('startup') else 'VHS Studio · Restaurierung gestartet',
                'VHS Studio · Auto-start began' if cfg.get('startup') else 'VHS Studio · Restoration started',
                'Der geplante Videolauf wurde gestartet.','The scheduled video batch has started.')
@@ -489,12 +508,6 @@ def worker(config,event_file):
         runtime.prepare(cfg,dependency_progress)
         FFMPEG=runtime.asset('media','bin/ffmpeg.exe')
         FFPROBE=runtime.asset('media','bin/ffprobe.exe')
-        mode=cfg.get("cpu_mode","gentle" if cfg.get("gentle",True) else "full")
-        if mode!="full":
-            from qtgmc_limit import limit_cpu
-            physical=psutil.cpu_count(logical=False) or 2
-            default=min(2,max(1,physical//4)) if mode=="background" else min(4,max(1,physical-2)) if mode=="gentle" else max(1,physical-1)
-            limit_cpu(physical_cores=cfg.get("cpu_cores") or default,idle=mode in ("gentle","background"))
         jobs,errors=discover(cfg) if cfg.get("scan_only") else (cfg["jobs"],[])
         if cfg.get("scan_only"):
             emit("plan",jobs=jobs,errors=errors)
@@ -535,7 +548,17 @@ def worker(config,event_file):
                         break
                     emit("job",index=index,total=len(jobs),name=job["name"])
                     try:
+                        import preferences
+                        key=preferences.completion_key(cfg,job)
+                        if preferences.is_complete(cfg,job):
+                            emit("result",index=index,status="Fertig",detail="Bereits geprüft und abgeschlossen.")
+                            continue
                         dest=process_job(cfg,job,logdir,db)
+                        row=db.execute('SELECT details FROM runs WHERE input=? AND output=? ORDER BY rowid DESC LIMIT 1',(job['path'],dest)).fetchone()
+                        outputs=[dest]
+                        if row:
+                            outputs += [item['path'] for item in json.loads(row[0]).get('files',[])]
+                        preferences.record_success(cfg,job,outputs,key=key)
                         emit("result",index=index,status="Fertig",detail=dest)
                     except InterruptedError:
                         emit("result",index=index,status="Abgebrochen",detail="Temporäre Ausgabe verworfen.")
@@ -564,6 +587,7 @@ def worker(config,event_file):
         notify('VHS Studio · Lauf fehlgeschlagen','VHS Studio · Batch failed',str(exc),str(exc))
         raise
     finally:
+        POLICY=None
         EVENTS.close()
         EVENTS=None
         if JOB_EVENTS:

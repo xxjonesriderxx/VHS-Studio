@@ -23,22 +23,12 @@ def icon(name, color='#d5e4e8', size=(18,18)):
         draw.ellipse((10,10,62,62),outline=color,width=5)
         draw.line([(36,32),(36,51)],fill=color,width=5)
         draw.ellipse((33,21,39,27),fill=color)
+    elif name=='settings':
+        draw.ellipse((17,17,55,55),outline=color,width=5)
+        draw.ellipse((28,28,44,44),outline=color,width=5)
+        for start,end in (((36,8),(36,17)),((36,55),(36,64)),((8,36),(17,36)),((55,36),(64,36)),
+                          ((16,16),(23,23)),((49,49),(56,56)),((16,56),(23,49)),((49,23),(56,16))):
+            draw.line((start,end),fill=color,width=5)
     elif name=='cassette':
-        image=Image.open(BytesIO(ico_bytes((256,)))).convert('RGBA')
+        image=Image.open(BytesIO(ico_bytes())).convert('RGBA')
     return ctk.CTkImage(light_image=image,dark_image=image,size=size)
-
-
-def language_flag(language):
-    image=Image.new('RGB',(28,18))
-    for y in range(18):
-        for x in range(28):
-            if language=='de':
-                color=('#171717','#dc3030','#f1c44b')[min(2,y//6)]
-            else:
-                color='#254780'
-                if abs(y-x*18/28)<2 or abs(y-(18-x*18/28))<2 or 11<=x<=16 or 6<=y<=11:
-                    color='#f5f5f5'
-                if 12<=x<=15 or 7<=y<=10:
-                    color='#d72f43'
-            image.putpixel((x,y),tuple(bytes.fromhex(color[1:])))
-    return ctk.CTkImage(light_image=image,dark_image=image,size=(28,18))

@@ -1,5 +1,16 @@
 # Working on VHS Studio
 
+## Ponytail is required for development
+
+- Use the Ponytail skill for every development task: implementation, fixes,
+  refactoring, reviews, tests and dependency decisions. This applies to the main
+  agent and every delegated agent. Read the available skill before starting.
+- Choose the smallest complete solution, reuse existing code and dependencies,
+  and avoid speculative features or abstractions. Keep validation, data safety,
+  accessibility and meaningful checks intact.
+- Include this requirement in delegated development tasks. If the skill is not
+  available, state that limitation instead of claiming it was used.
+
 ## Usability is part of completion
 
 - Design for a family member digitising a VHS tape, not a video engineer. Explain

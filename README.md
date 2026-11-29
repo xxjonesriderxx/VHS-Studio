@@ -5,6 +5,11 @@
 Correct interlacing, enhance details and find on-screen dates to make old family
 recordings easier to watch and organise. The app speaks **English and German**.
 
+![VHS Studio on Windows: restoration workflow, recording queue and cassette progress indicator](assets/screenshots/vhs-studio.png)
+
+*The interface with example recordings and generic folders. No personal footage
+or private computer paths are shown.*
+
 > I'm a software engineer, but my free time is limited. I'm building VHS Studio
 > with AI coding agents — essentially vibe-coding — to turn a personal restoration
 > workflow into a tool others can use.
@@ -50,18 +55,21 @@ running tasks before applying them.
 - **Keep family context:** save a recording's title, approximate date, place and
   memories separately from camera readings. Add manual time markers and export
   a plain-text jump list; this does not change the video.
-- **Choose the output:** HEVC/10-bit for the existing restoration profile, or
-  H.264/8-bit with AAC for broader playback compatibility. Actual device support
+- **Choose the output:** AV1/10-bit for efficient compression, HEVC/H.265/10-bit
+  (the default), or H.264/8-bit for broader playback compatibility, all with AAC.
+  AV1 can take longer to encode. 10-bit preserves processing precision, not extra
+  captured VHS detail or HDR. Actual device support
   still varies. A small `.vhs.json` archive pass records source/output checksums
   and processing choices beside each generated video.
-- **Run in the background:** resource modes, optional login startup and Windows
+- **Run in the background:** two Windows priority policies, optional login startup and Windows
   notifications for start, completion and errors. The local jobs window includes
   GUI, API and login runs. Pause after the current video and resume the remaining
   files as a new job; completed files are kept.
 - **See the plan:** inspect intended outputs, archive moves, existing-file
   conflicts and required components before starting.
-- **Automate locally:** standard MCP or a JSON command interface; see
-  [AI-CONTROL.md](AI-CONTROL.md).
+- **Automate locally:** 26 tools through standard MCP or the same JSON command
+  interface, covering processing, previews, live status, date reviews, notes,
+  time markers and saved settings. See [AI-CONTROL.md](AI-CONTROL.md).
 
 **OCR is a clue, not a verified date.** Camera clocks can be wrong too. Raw
 readings are preserved separately from AI reviews. The app does not automatically
@@ -82,8 +90,11 @@ structures can be created directly from the interface.
 
 Settings are remembered locally. Login startup is off until you enable it and
 uses a separate saved profile. Windows may suppress notifications under Do Not
-Disturb. Background/Gaming mode reduces resource contention but cannot guarantee
-uninterrupted gaming.
+Disturb. Choose **In the background** for low CPU/disk priority or **Finish
+quickly** for normal priority. Both may use spare CPU time on all eligible cores.
+The work policy can change while a job runs. It does not cap GPU load or guarantee
+uninterrupted gaming. Verified successes are recorded after each recording;
+language, notification and work-policy changes do not make them pending again.
 
 OCR data, reviews and logs live under the destination's
 `_Administration/VHS-Studio` folder, or its existing German `_Verwaltung`
@@ -135,7 +146,7 @@ Please keep personal files and paths out of public issue reports.
 Run the source and security checks before building:
 
 ```powershell
-python -m unittest test_repository test_security test_i18n test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
+python -m unittest test_repository test_security test_i18n test_preferences test_work_policy test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
 python test_updates.py
 ```
 

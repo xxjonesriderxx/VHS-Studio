@@ -19,6 +19,8 @@ def main():
         target.write(exe,'VHS Studio/VHS Studio.exe')
         for name in DOCS:
             target.write(ROOT/name,'VHS Studio/'+name)
+        target.write(ROOT/'assets/screenshots/vhs-studio.png',
+                     'VHS Studio/assets/screenshots/vhs-studio.png')
     print(exe.name,exe.stat().st_size,sha256(exe))
     print(archive.name,archive.stat().st_size,sha256(archive))
 

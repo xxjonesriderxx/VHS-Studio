@@ -5,7 +5,10 @@ builddeps/
 vendor/
 bin/
 model/
-assets/
+assets/*
+!assets/screenshots/
+assets/screenshots/*
+!assets/screenshots/vhs-studio.png
 upstream-cache/
 hybrid-stage/
 build/
@@ -36,6 +39,7 @@ feedback-*.json
 *.pth
 *.onnx
 *.ico
+!app.ico
 .checks/
 bootstrap-build/
 bootstrap-dist/

@@ -1,38 +1,49 @@
-"""Generate the first-party VHS cassette icon without external assets."""
-from pathlib import Path
-import struct
+"""Load the first-party icon; running this file rebuilds it from Animation A."""
 from functools import lru_cache
+from pathlib import Path
 
 
-def _bitmap(size):
-    rows=[]
-    for y in range(size):
-        row=[]
-        for x in range(size):
-            px,py=x*64/size,y*64/size
-            color=(21,21,21,255)
-            if 6<=px<=57 and 13<=py<=50:color=(215,185,133,255)
-            if 9<=px<=54 and 16<=py<=47:color=(30,30,30,255)
-            if 13<=px<=50 and 21<=py<=37:color=(215,185,133,255)
-            if 15<=px<=48 and 23<=py<=35:color=(21,21,21,255)
-            for center in (24,40):
-                distance=(px-center)**2+(py-29)**2
-                if 13<=distance<=24:color=(215,185,133,255)
-            if 20<=px<=43 and 42<=py<=44:color=(215,185,133,255)
-            r,g,b,a=color;row.append(bytes((b,g,r,a)))
-        rows.append(b''.join(row))
-    mask=bytes(((size+31)//32)*4*size)
-    return struct.pack('<IIIHHIIIIII',40,size,size*2,1,32,0,size*size*4,0,0,0,0)+b''.join(reversed(rows))+mask
+@lru_cache(maxsize=1)
+def ico_bytes():
+    return Path(__file__).with_name('app.ico').read_bytes()
 
 
-@lru_cache(maxsize=4)
-def ico_bytes(sizes=(16,32,48,64)):
-    images=[_bitmap(size) for size in sizes]
-    offset=6+16*len(sizes);entries=[]
-    for size,data in zip(sizes,images):
-        entries.append(struct.pack('<BBBBHHII',size%256,size%256,0,0,1,32,len(data),offset));offset+=len(data)
-    return struct.pack('<HHH',0,1,len(sizes))+b''.join(entries)+b''.join(images)
+def build_icon():
+    """Rasterise the shared cassette commands; Pillow is a development tool here."""
+    import os
+    from PIL import Image, ImageDraw, ImageFont
+    from cassette_art import BG, draw_cassette
+    scale=8
+    image=Image.new('RGB',(96*scale,96*scale),BG)
+    draw=ImageDraw.Draw(image)
+
+    class Canvas:
+        def points(self,values):
+            return [value*scale for value in values]
+
+        def create_polygon(self,*points,fill='',outline='',width=1):
+            values=list(zip(self.points(points)[::2],self.points(points)[1::2]))
+            draw.polygon(values,fill=fill or None,outline=outline or None,width=max(1,round(width*scale)))
+
+        def create_rectangle(self,*points,fill='',outline='',width=1):
+            draw.rectangle(self.points(points),fill=fill or None,outline=outline or None,width=max(1,round(width*scale)))
+
+        def create_oval(self,*points,fill='',outline='',width=1):
+            draw.ellipse(self.points(points),fill=fill or None,outline=outline or None,width=max(1,round(width*scale)))
+
+        def create_line(self,*points,fill='',width=1):
+            draw.line(self.points(points),fill=fill,width=max(1,round(width*scale)))
+
+        def create_text(self,x,y,text,font,fill):
+            path=Path(os.environ.get('SystemRoot','C:/Windows'))/'Fonts'/'consolab.ttf'
+            face=ImageFont.truetype(str(path),round(font[1]*96/72*scale)) if path.is_file() else ImageFont.load_default()
+            draw.text((x*scale,y*scale),text,font=face,fill=fill,anchor='mm')
+
+    draw_cassette(Canvas(),48,48,0)
+    path=Path(__file__).with_name('app.ico')
+    image.save(path,format='ICO',sizes=[(size,size) for size in (16,24,32,48,64,128,256)])
+    ico_bytes.cache_clear()
 
 
 if __name__=='__main__':
-    Path(__file__).with_name('app.ico').write_bytes(ico_bytes())
+    build_icon()
