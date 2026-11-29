@@ -39,7 +39,7 @@ feedback-*.json
 *.pth
 *.onnx
 *.ico
-!app.ico
+!assets/app.ico
 .checks/
 bootstrap-build/
 bootstrap-dist/

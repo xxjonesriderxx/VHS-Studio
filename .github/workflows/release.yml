@@ -11,6 +11,11 @@ on:
 permissions:
   contents: write
 
+env:
+  PYTHONPATH: src
+  VHS_STUDIO_OFFLINE: '1'
+  VHS_STUDIO_STATE_DIR: .checks/ci-state
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -26,15 +31,27 @@ jobs:
         env:
           RELEASE_DATE: ${{ inputs.release_date || github.ref_name }}
         run: |
-          python -c "import os,json; from pathlib import Path; from app_updates import version_key; v=os.environ['RELEASE_DATE']; version_key(v); Path('app_version.py').write_text('VERSION='+repr(v)+'\nREPOSITORY='+repr('xxjonesriderxx/VHS-Studio')+'\n',encoding='utf8'); p=Path('bootstrap-lock.json'); lock=json.loads(p.read_text('utf8')); lock['version']=v; p.write_text(json.dumps(lock,indent=2)+'\n',encoding='utf8')"
+          @'
+          import json
+          import os
+          from pathlib import Path
+          from vhs_studio.runtime.app_updates import version_key
+          version = os.environ['RELEASE_DATE']
+          version_key(version)
+          Path('src/vhs_studio/app_version.py').write_text(
+              f"VERSION={version!r}\nREPOSITORY='xxjonesriderxx/VHS-Studio'\nPACKAGE_VERSION=VERSION.replace('-', '.')\n",
+              encoding='utf8')
+          path = Path('bootstrap-lock.json')
+          lock = json.loads(path.read_text('utf8'))
+          lock['version'] = version
+          path.write_text(json.dumps(lock, indent=2)+'\n', encoding='utf8')
+          '@ | python -
       - name: Check repository contents and security boundaries
-        run: python -m unittest test_repository test_security test_i18n test_preferences test_work_policy test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
+        run: python -m unittest discover -s tests -t .
       - name: Build source-only launcher
-        run: python build_bootstrap.py
-      - name: Verify date-version updater
-        run: python test_updates.py
+        run: python -m tools.build_bootstrap
       - name: Prepare reviewed download-based assets
-        run: python package_bootstrap.py
+        run: python -m tools.package_bootstrap
       - name: Upload draft for final artifact review
         env:
           GH_TOKEN: ${{ github.token }}

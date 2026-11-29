@@ -1,0 +1,1 @@
+"""VHS Studio media package."""

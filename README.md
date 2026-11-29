@@ -57,17 +57,19 @@ running tasks before applying them.
   (the default), or H.264/8-bit for broader playback compatibility, all with AAC.
   AV1 can take longer to encode. 10-bit preserves processing precision, not extra
   captured VHS detail or HDR. Actual device support
-  still varies. A small `.vhs.json` archive pass records source/output checksums
-  and processing choices beside each generated video.
+  still varies. Processing choices and source provenance are embedded in the
+  video's metadata. Final output checksums and completion records stay in the
+  administration database; no JSON companion file is created beside each video.
 - **Run in the background:** two Windows priority policies, optional login startup and Windows
   notifications for start, completion and errors. The local jobs window includes
   GUI, API and login runs. Pause after the current video and resume the remaining
-  files as a new job; completed files are kept.
+  files as a new job; completed files are kept. The main window discovers live
+  background jobs automatically, including when you open it after a job starts.
 - **See the plan:** inspect intended outputs, archive moves, existing-file
   conflicts and required components before starting.
 - **Automate locally:** 26 tools through standard MCP or the same JSON command
   interface, covering processing, previews, live status, date reviews, notes,
-  time markers and saved settings. See [AI-CONTROL.md](AI-CONTROL.md).
+  time markers and saved settings. See [AI-CONTROL.md](docs/AI-CONTROL.md).
 
 **OCR is a clue, not a verified date.** Camera clocks can be wrong too. Raw
 readings are preserved separately from AI reviews. The app does not automatically
@@ -129,49 +131,37 @@ and an available recognition language. Other systems are not yet validated.
 
 ## Development
 
-Build the launcher on Windows with Python 3.12+ and the Windows .NET Framework
-C# compiler. The build embeds only the project's own source files and metadata:
+Application code lives in `src/vhs_studio/`, tests in `tests/`, build and local
+integration tools in `tools/`, and technical documentation in `docs/`. The small
+root `app.py` remains the source/portable compatibility entry point.
 
-```powershell
-python build_bootstrap.py
+```text
+src/vhs_studio/    Application package, grouped by responsibility
+tests/            Unit and local integration tests
+tools/            Build, packaging and development checks
+docs/             Development, automation and third-party guides
+assets/           Application icon and screenshots
 ```
 
-The build creates the launcher in `bootstrap-dist/`. Dependency versions,
-original download sources and checksums are pinned in the manifests. Binaries,
-weights, local settings, databases, logs and family footage are excluded from Git.
-Please keep personal files and paths out of public issue reports.
-
-Run the source and security checks before building:
+See [Development and repository layout](docs/DEVELOPMENT.md) for setup, package
+entry points, the test suite and the source-only Windows build. Processing
+behaviour and the GUI are shared by the source, portable and frozen editions.
 
 ```powershell
-python -m unittest test_repository test_security test_i18n test_preferences test_work_policy test_local_jobs test_local_jobs_refresh test_preflight test_preview test_product_review test_ocr_options test_ocr_profiles test_windows_ocr
-python test_updates.py
+$env:PYTHONPATH = (Resolve-Path src).Path
+$env:VHS_STUDIO_OFFLINE = '1'
+python -m unittest discover -s tests -t .
+python -m tools.build_bootstrap
 ```
 
-With the app's dependencies already available, `python -m unittest
-test_product_ui` checks the compact layout, language switching and UI integration.
-Set `VHS_STUDIO_TEST_VIDEO` to an explicitly approved local test video to enable
-the optional real-media preview checks. They use temporary excerpts, preserve
-the source and clean up their media after running. No personal footage belongs
-in the repository or a public test fixture.
-
-The optional `check_review.py`, `check_feedback.py` and `check_preferences.py`
-integration scripts require that test video to be on the Desktop. They create
-short temporary excerpts, isolated settings and a private test login shortcut;
-they never install a real login-startup entry. The MCP tool registration and
-JSON interface are checked locally. The separate `--mcp-handshake` check may be
-skipped by a strict socket guard because Windows' async runtime uses a socketpair
-internally, even though the MCP transport itself is stdio.
-
-For strictly local testing, set `VHS_STUDIO_OFFLINE=1`. The launcher, dependency
-setup, component preparation and updater refuse downloads in this mode; already
-prepared components remain usable. No administrator access is needed.
+Builds contain an explicit allowlist of first-party sources and metadata.
+Personal footage, databases, local preferences and runtime caches are excluded.
 
 ## License and credits
 
 Original app code: **MIT** — see [LICENSE](LICENSE). Third-party tools, libraries
 and model weights retain their own licenses; their redistribution and source-code
-requirements still apply. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+requirements still apply. See [THIRD-PARTY-NOTICES.md](docs/THIRD-PARTY-NOTICES.md).
 
 **OpenProteus by SiroSky uses CC BY-NC 4.0, including a noncommercial restriction.**
 It does not share the application's MIT license. The NCNN conversion comes from

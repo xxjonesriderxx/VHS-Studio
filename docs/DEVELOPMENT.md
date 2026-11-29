@@ -1,0 +1,94 @@
+# Development
+
+VHS Studio targets Windows 10/11 x64 and Python 3.12+. The source checkout,
+portable source launcher and frozen application use the same application code.
+
+## Repository layout
+
+```text
+src/vhs_studio/
+  app.py              GUI and command-line dispatch
+  automation.py       direct JSON automation and discovery
+  mcp_server.py       standard MCP tools
+  paths.py            shared source/frozen resource and entry locations
+  ui/                 windows, controls, artwork and guidance
+  media/              encoding, previews, frame extraction and provenance
+  ocr/                profiles, recognition, findings and visual reviews
+  data/               preferences, archive layout and recording notes
+  jobs/               registry, live observation and work policies
+  runtime/            components, updates, dependency setup and notifications
+tests/                unit tests and optional local integration checks
+tools/                source-only builds, packaging and local checks
+  bootstrap/          Windows C# launcher and asInvoker manifest
+docs/                 automation guide and third-party notices
+assets/               first-party icon and screenshots
+```
+
+The root `app.py` is a small compatibility entry point. `README.md`, `LICENSE`,
+`AGENTS.md`, `SECURITY.md`, `pyproject.toml` and dependency locks remain at the
+repository root. Runtime caches, footage, diagnostics and test renders are not
+source files and must never be added to Git.
+
+## Run from source
+
+Use an environment with the app dependencies from the hash-locked
+`bootstrap-requirements.txt`. No globally installed Python packages or
+administrator access are required by the portable app. For a source checkout,
+set the package search path once:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+python app.py
+python -m vhs_studio --describe
+```
+
+An editable installation also exposes the `vhs-studio` entry point. The package
+version is derived from the single date-based `VERSION` value, using dots for
+Python package metadata. No second version needs to be maintained.
+
+Optional local `builddeps/` and `vendor/` development dependencies are discovered
+in one place, `vhs_studio.paths`; application modules use normal package imports.
+`python -S` bypasses this convenience to check the standard-library-only test
+coverage. Frozen applications resolve resources from their extracted bundle.
+
+## Tests
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+$env:VHS_STUDIO_OFFLINE = '1'
+python -m unittest discover -s tests -t .
+```
+
+GUI and MCP checks skip when their optional application dependencies are absent.
+Media integration checks also need explicitly supplied local fixtures. The
+standard-library CI job still runs configuration, database, scheduling,
+publication-plan, security, parsing and update checks.
+
+Set `VHS_STUDIO_TEST_VIDEO` to an explicitly approved Desktop recording for real
+preview checks. Tests use temporary excerpts, preserve the recording and clean
+up generated media. The optional `python -m tools.make_fixture` creates synthetic
+archive-test footage under `.checks/fixtures/`; no family footage belongs in the
+repository. Local checks such as `python -m tools.check_feedback` and
+`python -m tools.check_preferences` use isolated settings and temporary outputs.
+The optional MCP handshake can be blocked by a strict socket audit because the
+Windows async runtime creates a local wakeup socketpair.
+
+## Build and package
+
+```powershell
+python -m tools.build_bootstrap
+python -m tools.package_bootstrap
+```
+
+The source-only builder requires the Windows .NET Framework C# compiler and
+embeds only the explicit `SOURCE_FILES` allowlist. It preserves package
+subdirectories inside the payload. The launcher validates extraction paths and
+creates their parent directories before writing files. It starts the root entry
+point for GUI, workers, dependency setup, CLI and MCP.
+
+Build output goes to `bootstrap-dist/`. Dependency setup and component downloads
+are refused with `VHS_STUDIO_OFFLINE=1`; already prepared components still work.
+The source-only assets are distinct from a fully offline bundle. Third-party
+redistribution requirements remain described in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+See [AI-CONTROL.md](AI-CONTROL.md) for the provider-independent API/MCP contract.
