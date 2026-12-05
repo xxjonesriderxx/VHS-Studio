@@ -88,6 +88,7 @@ class UpdateTests(unittest.TestCase):
             staged = Path(folder) / 'new.exe'
             target.write_bytes(b'old')
             staged.write_bytes(b'new')
+            restart_target = target.resolve()
             request = Path(folder) / 'request.json'
             data = dict(target=str(target), old_sha256=updates.digest(target), new_sha256=updates.digest(staged),
                         elevated_pid=99999, restart_args=[])
@@ -98,11 +99,11 @@ class UpdateTests(unittest.TestCase):
                   patch.object(updates, '_show_elevated_failure')):
                 updates.apply(request)
                 wait.assert_called_once_with(99999)
-                restart.assert_called_once_with(target, ['--skip-update'])
+                restart.assert_called_once_with(restart_target, ['--skip-update'])
                 restart.reset_mock()
                 target.write_bytes(b'new')
                 updates.apply(request)
-                restart.assert_called_once_with(target, [])
+                restart.assert_called_once_with(restart_target, [])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Requires Windows update coordination')
     def test_elevation_stops_if_a_job_starts_after_consent(self):
