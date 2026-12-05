@@ -29,7 +29,7 @@ Both versions need an internet connection on first use and run without administr
 - **Save family notes and mark moments.** Add a title, approximate date, place or memory separately from the camera readings. Export time markers as a plain-text list for the selected recording. Notes and markers stay with that recording and leave the video itself untouched.
 - **Process recordings in the background.** Choose **In the background** for lower processing priority or **Finish quickly** for normal priority. You can pause after the current video and resume the remaining recordings later. Windows notifications and automatic startup at login are optional.
 
-Settings are saved locally. Date findings, reviews and CSV exports are stored in `_Administration/VHS-Studio` under the output folder, or under `_Verwaltung/VHS-Studio` if you already use that archive layout.
+Settings are saved locally. Date findings, reviews and CSV exports are stored in `_Administration/VHS-Studio` under the output folder.
 
 ## Help and documentation
 
