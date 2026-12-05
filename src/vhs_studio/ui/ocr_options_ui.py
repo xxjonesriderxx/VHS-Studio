@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox, TclError
 
 import customtkinter as ctk
 
+from vhs_studio.i18n import translate
 from vhs_studio.ocr.ocr_options import crop_rects, normalize, parsed_dates, profile_id
 from vhs_studio.media import review_frames
 from vhs_studio.ui.ui_lifecycle import cancel_widget_timers
@@ -28,7 +29,7 @@ class OCROptions(ctk.CTkToplevel):
         self.frame, self.images, self.loading = None, {}, False
         self.ocr_loading = False
         self.results = queue.Queue()
-        self.title(self.t('Datumsanzeige der Kamera', 'Camera date display'))
+        self.title(self.t('ocr_options.camera_date_display'))
         self.geometry('950x850')
         self.minsize(760, 620)
         self.transient(parent.winfo_toplevel())
@@ -36,31 +37,29 @@ class OCROptions(ctk.CTkToplevel):
         self.body = body
         body.pack(fill='both', expand=True, padx=12, pady=12)
         body.grid_columnconfigure(1, weight=1)
-        header = ctk.CTkLabel(body, text=self.t('Wähle, wie das eingeblendete Datum aussieht und wo es im Bild steht. Die Texterkennung sucht dann gezielter. Gelesene Daten bleiben zunächst Hinweise.',
-                                     'Choose how the camera date is written and where it appears. This helps text recognition look in the right places. Read dates remain clues.'),
+        header = ctk.CTkLabel(body, text=self.t('ocr_options.choose_how_the_camera_date_is'),
                      wraplength=850, justify='left')
         header.grid(row=0, column=0, columnspan=3, sticky='w', pady=6)
         self.wrap_labels.append(header)
-        self.formats = {self.t('Tag / Monat / Jahr · 24.12.1995', 'Day / month / year · 24.12.1995'): 'dmy',
-                        self.t('Monat / Tag / Jahr · 12/24/1995', 'Month / day / year · 12/24/1995'): 'mdy',
-                        self.t('Monatsname · 24 Dez 1995 / Dec 24 1995', 'Named month · Dec 24 1995 / 24 Dez 1995'): 'month_name'}
-        self.years = {self.t('Nur vierstellige Jahreszahlen · 1995', 'Four-digit years only · 1995'): None,
-                      self.t('1900–1999 · 95 → 1995', '1900–1999 · 95 → 1995'): 'century1900',
-                      self.t('2000–2099 · 05 → 2005', '2000–2099 · 05 → 2005'): 'century2000'}
-        self.label(body, 1, 'Datumsformat', 'Date format')
+        self.formats = {self.t('ocr_options.day_month_year_24_12_1995'): 'dmy',
+                        self.t('ocr_options.month_day_year_12_24_1995'): 'mdy',
+                        self.t('ocr_options.named_month_dec_24_1995_24'): 'month_name'}
+        self.years = {self.t('ocr_options.four_digit_years_only_1995'): None,
+                      self.t('ocr_options.19001999_95_1995'): 'century1900',
+                      self.t('ocr_options.20002099_05_2005'): 'century2000'}
+        self.label(body, 1, 'ocr_options.date_format')
         self.format = ctk.CTkOptionMenu(body, values=list(self.formats), width=450, command=self.changed)
         self.format.set(next(label for label, value in self.formats.items() if value == self.profile['format']))
         self.format.grid(row=1, column=1, columnspan=2, sticky='ew', pady=4)
-        self.label(body, 2, 'Zweistellige Jahreszahlen', 'Two-digit years')
+        self.label(body, 2, 'ocr_options.two_digit_years')
         self.year = ctk.CTkOptionMenu(body, values=list(self.years), width=450, command=self.changed)
         self.year.set(next(label for label, value in self.years.items() if value == self.profile['year_rule']))
         self.year.grid(row=2, column=1, columnspan=2, sticky='ew', pady=4)
-        self.label(body, 3, 'Steht auf dem Band nur „95“ statt „1995“? Wähle den passenden Zeitraum. Vierstellige Jahre bleiben unverändert. Die Kamerauhr wird damit nicht korrigiert.',
-                   'Does the stamp show “95” instead of “1995”? Choose the matching century. Four-digit years stay unchanged. This does not correct the camera clock.', columnspan=3)
-        self.modes = {self.t('Vier Ecken (empfohlen)', 'Four corners (recommended)'): 'corners',
-                      self.t('Oben und unten', 'Top and bottom'): 'bands',
-                      self.t('Eigener Ausschnitt', 'Custom area'): 'custom'}
-        self.label(body, 4, 'Wo steht das Datum?', 'Where is the date?')
+        self.label(body, 3, 'ocr_options.does_the_stamp_show_95_instead', columnspan=3)
+        self.modes = {self.t('ocr_options.four_corners_recommended'): 'corners',
+                      self.t('ocr_options.top_and_bottom'): 'bands',
+                      self.t('ocr_options.custom_area'): 'custom'}
+        self.label(body, 4, 'ocr_options.where_is_the_date')
         self.region_mode = ctk.CTkOptionMenu(body, values=list(self.modes), width=450, command=self.changed)
         mode = self.profile.get('mode', 'custom' if self.profile['region'] is not None else 'bands')
         self.region_mode.set(next(label for label, value in self.modes.items() if value == mode))
@@ -76,8 +75,8 @@ class OCROptions(ctk.CTkToplevel):
         self.corner_controls.grid_columnconfigure(1, weight=1)
         self.corner_sliders, self.corner_percents = {}, {}
         corner_size = self.profile.get('corners', dict(w=.4, h=.28))
-        for row, (key, de, en) in enumerate([('w', 'Breite jeder Ecke', 'Width of each corner'), ('h', 'Höhe jeder Ecke', 'Height of each corner')]):
-            self.label(self.corner_controls, row, de, en)
+        for row, (key, label_key) in enumerate([('w', 'ocr_options.width_of_each_corner'), ('h', 'ocr_options.height_of_each_corner')]):
+            self.label(self.corner_controls, row, label_key)
             slider = SettingsSlider(self.corner_controls, from_=1, to=50, number_of_steps=49, command=self.corner_changed)
             slider.set(corner_size[key] * 100)
             slider.grid(row=row, column=1, sticky='ew', padx=8, pady=4)
@@ -89,9 +88,9 @@ class OCROptions(ctk.CTkToplevel):
         self.custom_controls.grid_columnconfigure(1, weight=1)
         self.sliders, self.percent_labels = {}, {}
         region = self.profile['region'] or dict(x=0, y=.70, w=1, h=.30)
-        for row, (key, de, en) in enumerate([('x', 'Links', 'Left'), ('y', 'Oben', 'Top'),
-                                            ('w', 'Breite', 'Width'), ('h', 'Höhe', 'Height')]):
-            self.label(self.custom_controls, row, de, en)
+        for row, (key, label_key) in enumerate([('x', 'ocr_options.left'), ('y', 'ocr_options.top'),
+                                            ('w', 'ocr_options.width'), ('h', 'ocr_options.height')]):
+            self.label(self.custom_controls, row, label_key)
             slider = SettingsSlider(self.custom_controls, from_=0 if key in ('x', 'y') else 1, to=100,
                                    number_of_steps=100 if key in ('x', 'y') else 99,
                                    command=lambda value, name=key: self.slider_changed(name, value))
@@ -100,23 +99,22 @@ class OCROptions(ctk.CTkToplevel):
             percent = ctk.CTkLabel(self.custom_controls, text=f'{region[key]*100:.0f} %', width=60)
             percent.grid(row=row, column=2)
             self.sliders[key], self.percent_labels[key] = slider, percent
-        ctk.CTkButton(body, text=self.t('Lokales Bild laden …', 'Load local frame …'), command=self.load_frame).grid(row=9, column=0, sticky='w', pady=8)
+        ctk.CTkButton(body, text=self.t('ocr_options.load_local_frame'), command=self.load_frame).grid(row=9, column=0, sticky='w', pady=8)
         frame_position = ctk.CTkFrame(body, fg_color='transparent')
         frame_position.grid(row=9, column=1, columnspan=2, sticky='w')
-        ctk.CTkLabel(frame_position, text=self.t('Position · Sekunden', 'Position · seconds')).pack(side='left', padx=(8, 10))
+        ctk.CTkLabel(frame_position, text=self.t('ocr_options.position_seconds')).pack(side='left', padx=(8, 10))
         self.second = ctk.CTkEntry(frame_position, width=95)
         self.second.insert(0, '1.0')
         self.second.pack(side='left')
-        self.full_picture = ctk.CTkLabel(body, text=self.t('Vorschau auf Wunsch lokal laden. Keine automatische OCR.',
-                                                        'Load a local preview when needed. No automatic OCR.'), width=680, height=210)
+        self.full_picture = ctk.CTkLabel(body, text=self.t('ocr_options.load_a_local_preview_when_needed'), width=680, height=210)
         self.full_picture.grid(row=10, column=0, columnspan=3, pady=4)
         self.crop_picture = ctk.CTkLabel(body, text='', height=100)
         self.crop_picture.grid(row=11, column=0, columnspan=3, pady=4)
-        self.label(body, 12, 'Datumsformat ausprobieren', 'Try the date format')
+        self.label(body, 12, 'ocr_options.try_the_date_format')
         self.test_text = ctk.CTkEntry(body, placeholder_text='24.12.1995 / DEC 24 95')
         self.test_text.grid(row=12, column=1, columnspan=2, sticky='ew', padx=8, pady=4)
         self.test_text.bind('<KeyRelease>', lambda _: self.changed())
-        self.ocr_button = ctk.CTkButton(body, text=self.t('OCR auf diesem Bild testen', 'Test OCR on this frame'),
+        self.ocr_button = ctk.CTkButton(body, text=self.t('ocr_options.test_ocr_on_this_frame'),
                                        command=self.test_ocr, state='disabled')
         self.ocr_button.grid(row=13, column=0, columnspan=3, sticky='w', pady=6)
         self.parse_result = ctk.CTkLabel(body, text='', wraplength=850, justify='left')
@@ -125,18 +123,18 @@ class OCROptions(ctk.CTkToplevel):
         self.status.grid(row=15, column=0, columnspan=3, sticky='w', pady=6)
         actions = ctk.CTkFrame(body, fg_color='transparent')
         actions.grid(row=16, column=0, columnspan=3, sticky='e', pady=8)
-        ctk.CTkButton(actions, text=self.t('Abbrechen', 'Cancel'), command=self.destroy).pack(side='left', padx=8)
-        self.apply_button = ctk.CTkButton(actions, text=self.t('Einstellungen übernehmen', 'Apply settings'), width=230, height=36, command=self.apply)
+        ctk.CTkButton(actions, text=self.t('ocr_options.cancel'), command=self.destroy).pack(side='left', padx=8)
+        self.apply_button = ctk.CTkButton(actions, text=self.t('ocr_options.apply_settings'), width=230, height=36, command=self.apply)
         self.apply_button.pack(side='left')
         self.changed()
         self.body.bind('<Configure>', self._body_resized, add='+')
         self._poll_after = self.after(120, self.poll)
 
-    def t(self, de, en):
-        return de if self.language == 'de' else en
+    def t(self, key):
+        return translate(self.language, key)
 
-    def label(self, parent, row, de, en, **kwargs):
-        label = ctk.CTkLabel(parent, text=self.t(de, en), justify='left', wraplength=850)
+    def label(self, parent, row, key, **kwargs):
+        label = ctk.CTkLabel(parent, text=self.t(key), justify='left', wraplength=850)
         label.grid(row=row, column=0, sticky='w', pady=4, **kwargs)
         self.wrap_labels.append(label)
 
@@ -191,23 +189,18 @@ class OCROptions(ctk.CTkToplevel):
         for key, slider in self.corner_sliders.items():
             self.corner_percents[key].configure(text=f'{slider.get():.0f} %')
         explanations = {
-            'corners': self.t('Die Größen gelten pro Ecke. Bei 50 % Breite und 50 % Höhe wird das gesamte Bild gelesen; kleinere Werte lassen die entsprechenden mittleren Bereiche aus.',
-                              'Sizes apply to each corner. At 50% width and 50% height the whole frame is read; smaller values leave the corresponding middle areas out.'),
-            'bands': self.t('Die ganze Breite am oberen und unteren Bildrand wird gelesen. Nutze das, wenn das Kameradatum weiter zur Mitte steht.',
-                            'The full width along the top and bottom is read. Use this when the camera date is closer to the middle.'),
-            'custom': self.t('Lies nur einen selbst gewählten Bereich. Links, Oben, Breite und Höhe sind Anteile des ganzen Bilds. Prüfe den Ausschnitt mit der Vorschau.',
-                             'Read one area you choose. Left, top, width and height are percentages of the full image. Check the area in the preview.')}
+            'corners': self.t('ocr_options.sizes_apply_to_each_corner_at'),
+            'bands': self.t('ocr_options.the_full_width_along_the_top'),
+            'custom': self.t('ocr_options.read_one_area_you_choose_left')}
         self.area_explanation.configure(text=explanations[mode])
         try:
             profile = self.current()
             self.apply_button.configure(state='normal')
             text = self.test_text.get()
             dates = parsed_dates(text, profile)
-            self.parse_result.configure(text=(self.t('So wird das Datum gelesen: ', 'The date is read as: ') + ', '.join(dates)) if dates else
-                                        self.t('Kein passendes Datum gefunden. Prüfe die Schreibweise und bei kurzen Jahren die Auswahl oben.',
-                                               'No matching date. Check the format and, for short years, the selection above.'))
-            self.status.configure(text=self.t('Ein geänderter Bildbereich oder ein anderes Datumsformat wird neu untersucht. Bisherige Lesungen bleiben erhalten.',
-                                              'A changed image area or date format is scanned again. Earlier readings are preserved.'))
+            self.parse_result.configure(text=(self.t('ocr_options.the_date_is_read_as') + ', '.join(dates)) if dates else
+                                        self.t('ocr_options.no_matching_date_check_the_format'))
+            self.status.configure(text=self.t('ocr_options.a_changed_image_area_or_date'))
             self.render_preview(profile)
             self.ocr_button.configure(state='normal' if self.frame is not None and not self.loading and not self.ocr_loading else 'disabled')
         except ValueError as error:
@@ -220,25 +213,25 @@ class OCROptions(ctk.CTkToplevel):
             return
         video = self.video
         if not video or not Path(video).is_file():
-            video = filedialog.askopenfilename(parent=self, title=self.t('Lokale Aufnahme für Vorschau wählen', 'Choose local recording for preview'),
+            video = filedialog.askopenfilename(parent=self, title=self.t('ocr_options.choose_local_recording_for_preview'),
                                                filetypes=[('Video', '*.mkv *.mp4 *.avi *.mov *.mpg *.mpeg *.vob *.mts *.m2ts *.dv')])
         if not video:
             return
         try:
             second = float(self.second.get().replace(',', '.'))
             if second < 0 or not math.isfinite(second):
-                raise ValueError(self.t('Position muss eine endliche Zahl ab 0 sein.', 'Position must be a finite number at or above 0.'))
+                raise ValueError(self.t('ocr_options.position_must_be_a_finite_number'))
         except ValueError as error:
-            messagebox.showerror(self.t('Bildvorschau', 'Frame preview'), str(error), parent=self)
+            messagebox.showerror(self.t('ocr_options.frame_preview'), str(error), parent=self)
             return
         self.video, self.loading = str(video), True
         self.ocr_button.configure(state='disabled')
-        self.status.configure(text=self.t('Lokales Bild wird gelesen …', 'Reading a local frame …'))
+        self.status.configure(text=self.t('ocr_options.reading_a_local_frame'))
         def work():
             try:
                 info = review_frames.inspect(video)
                 if second >= info['duration']:
-                    raise ValueError(self.t('Position liegt außerhalb der Aufnahme.', 'Position is outside the recording.'))
+                    raise ValueError(self.t('ocr_options.position_is_outside_the_recording'))
                 frame = review_frames.extract(video, second)
                 self.results.put(('frame', frame, None, None))
             except Exception as error:
@@ -262,14 +255,12 @@ class OCROptions(ctk.CTkToplevel):
                     self.changed()
                 elif tested_profile != profile_id(self.current()):
                     self.changed()
-                    self.status.configure(text=self.t('Profil während des Lesetests geändert. Bitte erneut testen.',
-                                                       'Profile changed during the OCR test. Please test again.'))
+                    self.status.configure(text=self.t('ocr_options.profile_changed_during_the_ocr_test'))
                 else:
                     self.test_text.delete(0, 'end')
                     self.test_text.insert(0, ' | '.join(payload.splitlines()))
                     self.changed()
-                    self.status.configure(text=self.t('Windows-OCR-Test fertig. Nur Rohlesung, nicht bestätigt und nicht gespeichert.',
-                                                       'Windows OCR test finished. Raw reading only; not verified or saved.'))
+                    self.status.configure(text=self.t('ocr_options.windows_ocr_test_finished_raw_reading'))
         except queue.Empty:
             pass
         if self.winfo_exists():
@@ -354,7 +345,7 @@ class OCROptions(ctk.CTkToplevel):
             offset += crop.height
         self.ocr_loading = True
         self.ocr_button.configure(state='disabled')
-        self.status.configure(text=self.t('Windows-OCR liest den gewählten Bereich lokal …', 'Windows OCR is reading the selected region locally …'))
+        self.status.configure(text=self.t('ocr_options.windows_ocr_is_reading_the_selected'))
         def work():
             try:
                 text = recognize(image)
@@ -370,7 +361,7 @@ class OCROptions(ctk.CTkToplevel):
                 self.on_apply(profile)
             self.destroy()
         except ValueError as error:
-            messagebox.showerror(self.t('OCR-Profil', 'OCR profile'), str(error), parent=self)
+            messagebox.showerror(self.t('ocr_options.ocr_profile'), str(error), parent=self)
 
 
 def recognize(image):

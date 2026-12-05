@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox, ttk, TclError
 
 import customtkinter as ctk
 
+from vhs_studio.i18n import translate
 from vhs_studio.jobs import local_jobs
 from vhs_studio.ui.ui_lifecycle import protect_window
 
@@ -23,17 +24,15 @@ def support_summary(record):
 
 
 def open_jobs(parent, language="en", on_resume=None):
-    de = language=="de"
-    def t(german, english): return german if de else english
+    def t(key): return translate(language, key)
     window=protect_window(ctk.CTkToplevel(parent))
-    window.title(t("Lokale Läufe", "Local jobs"))
+    window.title(t('local_jobs.local_jobs'))
     window.geometry("850x510")
     window.minsize(650,380)
     window.transient(parent)
-    ctk.CTkLabel(window,text=t("Läufe auf diesem PC", "Jobs on this PC"),
+    ctk.CTkLabel(window,text=t('local_jobs.jobs_on_this_pc'),
                  font=("Inter",19,"bold")).pack(anchor="w",padx=20,pady=(18,4))
-    intro=ctk.CTkLabel(window,text=t("Fenster, KI/API und Autostart · Pause beendet das aktuelle Video zuerst.",
-        "GUI, AI/API and login startup · Pause finishes the current video first."),wraplength=780,
+    intro=ctk.CTkLabel(window,text=t('local_jobs.gui_ai_api_and_login_startup'),wraplength=780,
         justify="left")
     intro.pack(anchor="w",padx=20,pady=(0,12))
     frame=ctk.CTkFrame(window)
@@ -41,7 +40,7 @@ def open_jobs(parent, language="en", on_resume=None):
     columns=("created","origin","kind","status","results")
     tree=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse",style="VHS.Treeview")
     for name,title,width in zip(columns,
-        [t("Beginn","Started"),t("Auslöser","Origin"),t("Aufgabe","Task"),"Status",t("Ergebnisse","Results")],
+        [t('local_jobs.started'),t('local_jobs.origin'),t('local_jobs.task'),"Status",t('local_jobs.results')],
         (150,100,100,200,120)):
         tree.heading(name,text=title);tree.column(name,width=width,minwidth=60)
     tree.pack(side="left",fill="both",expand=True)
@@ -76,23 +75,22 @@ def open_jobs(parent, language="en", on_resume=None):
     def act(kind):
         record=selected()
         if not record:return
-        if kind=="stop" and not messagebox.askyesno(t("Lauf abbrechen?","Cancel job?"),
-            t("Die laufende temporäre Ausgabe wird verworfen. Fertige Videos bleiben erhalten.",
-              "The active temporary output is discarded. Completed videos are kept."),parent=window):return
+        if kind=="stop" and not messagebox.askyesno(t('local_jobs.cancel_job'),
+            t('local_jobs.the_active_temporary_output_is_discarded'),parent=window):return
         state["pending"]=True;controls()
         def run():
             try:
                 if kind=="resume":
                     if on_resume:
                         cfg=local_jobs.resume_config(record["id"])
-                        state["result"]=(True,t("Fortsetzung gestartet.","Resumed remaining videos."),cfg)
+                        state["result"]=(True,t('local_jobs.resumed_remaining_videos'),cfg)
                         return
                     from vhs_studio.mcp_server import serve
                     serve(request={"tool":"resume_job","arguments":{"job_id":record["id"]}})
-                    text=t("Fortsetzung gestartet.","Resumed remaining videos.")
+                    text=t('local_jobs.resumed_remaining_videos')
                 else:
                     result=local_jobs.signal(record["id"],kind)
-                    text=t("Pause nach dem aktuellen Video angefordert.","Pause requested after the current video.") if kind=="pause" else t("Abbruch angefordert.","Cancellation requested.")
+                    text=t('local_jobs.pause_requested_after_the_current_video') if kind=="pause" else t('local_jobs.cancellation_requested')
                 state["result"]=(True,text,None)
             except Exception as error:state["result"]=(False,str(error),None)
         threading.Thread(target=run,daemon=True).start()
@@ -101,7 +99,7 @@ def open_jobs(parent, language="en", on_resume=None):
         record=selected()
         if not record:return
         text=json.dumps(support_summary(record),ensure_ascii=False,indent=2)
-        preview=protect_window(ctk.CTkToplevel(window));preview.title(t("Supportbericht prüfen","Review support summary"));preview.geometry("600x420")
+        preview=protect_window(ctk.CTkToplevel(window));preview.title(t('local_jobs.review_support_summary'));preview.geometry("600x420")
         box=ctk.CTkTextbox(preview);box.pack(fill="both",expand=True,padx=16,pady=16)
         box.insert("1.0",text);box.configure(state="disabled")
         def save():
@@ -111,12 +109,12 @@ def open_jobs(parent, language="en", on_resume=None):
                     from pathlib import Path
                     Path(path).write_text(text,encoding="utf8");preview.destroy()
                 except OSError as error:messagebox.showerror("VHS Studio",str(error),parent=preview)
-        ctk.CTkButton(preview,text=t("Lokal speichern","Save locally"),command=save).pack(padx=16,pady=(0,16))
+        ctk.CTkButton(preview,text=t('local_jobs.save_locally'),command=save).pack(padx=16,pady=(0,16))
 
-    pause=ctk.CTkButton(bar,text=t("Nach Video pausieren","Pause after video"),command=lambda:act("pause"),width=160)
-    cancel=ctk.CTkButton(bar,text=t("Abbrechen","Cancel"),command=lambda:act("stop"),width=100)
-    resume=ctk.CTkButton(bar,text=t("Fortsetzen","Resume"),command=lambda:act("resume"),width=110)
-    report=ctk.CTkButton(bar,text=t("Supportbericht…","Support summary…"),command=export_report,width=150)
+    pause=ctk.CTkButton(bar,text=t('local_jobs.pause_after_video'),command=lambda:act("pause"),width=160)
+    cancel=ctk.CTkButton(bar,text=t('ocr_options.cancel'),command=lambda:act("stop"),width=100)
+    resume=ctk.CTkButton(bar,text=t('local_jobs.resume'),command=lambda:act("resume"),width=110)
+    report=ctk.CTkButton(bar,text=t('local_jobs.support_summary'),command=export_report,width=150)
     for button in (pause,cancel,resume,report):button.pack(side="left",padx=(0,8))
     tree.bind("<<TreeviewSelect>>",controls)
 
@@ -147,12 +145,12 @@ def open_jobs(parent, language="en", on_resume=None):
                 if item not in wanted:tree.delete(item)
             for record in records:
                 ending=record.get("completion") or {}
-                status=t("Läuft","Running") if record["running"] else {
-                    "done":t("Fertig","Completed"),"fatal":t("Fehler","Failed"),"cancelled":t("Abgebrochen","Cancelled"),
-                    "paused":t("Pausiert","Paused"),"plan":t("Geprüft","Scanned")}.get(ending.get("event"),t("Unterbrochen","Interrupted"))
-                if ending.get("event")=="done" and ending.get("failed",0):status=t("Mit Fehlern beendet","Completed with errors")
+                status=t('job_observer.running') if record["running"] else {
+                    "done":t('job_observer.completed'),"fatal":t('job_observer.failed'),"cancelled":t('job_observer.cancelled'),
+                    "paused":t('job_observer.paused'),"plan":t('local_jobs.scanned')}.get(ending.get("event"),t('job_observer.interrupted'))
+                if ending.get("event")=="done" and ending.get("failed",0):status=t('local_jobs.completed_with_errors')
                 values=(datetime.fromtimestamp(record["created"]).strftime("%Y-%m-%d %H:%M"),record.get("origin","api"),
-                        t("Prüfung","Scan") if record["kind"]=="scan" else t("Restaurierung","Restoration"),status,
+                        t('local_jobs.scan') if record["kind"]=="scan" else t('job_observer.restoration'),status,
                         f'{sum(r.get("status")=="Fertig" for r in record["results"]) } / {len(record["results"])}')
                 if tree.exists(record["id"]):tree.item(record["id"],values=values)
                 else:tree.insert("","end",iid=record["id"],values=values)

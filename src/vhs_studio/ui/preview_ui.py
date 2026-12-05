@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
+from vhs_studio.i18n import translate
 from vhs_studio.media.preview import PreviewSession, preview_options, sample_window, fit_frame_size
 from vhs_studio.ui.ui_lifecycle import cancel_widget_timers
 
@@ -32,7 +33,6 @@ class VideoPlayer(ctk.CTkFrame):
     """A real paced video decoder; no still-image animation or external player."""
     def __init__(self, parent, language='de'):
         super().__init__(parent, fg_color=BG)
-        self.de = language == 'de'
         self.label = ctk.CTkLabel(self, text='')
         self.label.pack(fill='both', expand=True)
         self.counter = ctk.CTkLabel(self, text='0:00', text_color=MUTED)
@@ -150,7 +150,7 @@ class VideoPlayer(ctk.CTkFrame):
 class PreviewDialog(ctk.CTkToplevel):
     def __init__(self, parent, jobs, config, language='de', selected=0):
         super().__init__(parent)
-        self.de = language == 'de'
+        self.language = language
         self.session = None
         self.config_snapshot = dict(config)
         self.jobs = jobs
@@ -158,14 +158,14 @@ class PreviewDialog(ctk.CTkToplevel):
         self.offset = 0
         self._closing = False
         self.configure(fg_color=BG)
-        self.title(self.words('Kurz ausprobieren', 'Try a short excerpt'))
+        self.title(self.words('preview.try_a_short_excerpt'))
         self.geometry('960x720')
         self.minsize(720, 560)
         self.transient(parent)
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(3, weight=1)
-        ctk.CTkLabel(self, text=self.words('Ein kurzer Vergleich vor dem langen Lauf', 'A short comparison before the full run'),
+        ctk.CTkLabel(self, text=self.words('preview.a_short_comparison_before_the_full'),
             font=('Inter', 20, 'bold'), text_color=TEXT).grid(row=0, column=0, sticky='w', padx=24, pady=(20, 8))
         options = ctk.CTkFrame(self, fg_color=PANEL)
         options.grid(row=1, column=0, sticky='ew', padx=24, pady=8)
@@ -174,26 +174,26 @@ class PreviewDialog(ctk.CTkToplevel):
         self.video = ctk.CTkOptionMenu(options, values=self.names, command=self.changed)
         self.video.set(self.names[selected])
         self.video.grid(row=0, column=0, columnspan=4, sticky='ew', padx=14, pady=12)
-        ctk.CTkLabel(options, text=self.words('Startposition (Sekunden)', 'Start position (seconds)')).grid(row=1, column=0, sticky='w', padx=14, pady=(0, 12))
+        ctk.CTkLabel(options, text=self.words('preview.start_position_seconds')).grid(row=1, column=0, sticky='w', padx=14, pady=(0, 12))
         self.start = ctk.CTkEntry(options, width=95)
         self.start.insert(0, '0')
         self.start.grid(row=1, column=1, padx=8, pady=(0, 12))
         self.duration = ctk.CTkOptionMenu(options, values=['10 s', '20 s'], width=95)
         self.duration.set('10 s')
         self.duration.grid(row=1, column=2, padx=8, pady=(0, 12))
-        self.render_button = ctk.CTkButton(options, text=self.words('Vergleich erstellen', 'Create comparison'),
+        self.render_button = ctk.CTkButton(options, text=self.words('preview.create_comparison'),
             command=self.render, fg_color=ACCENT, text_color=BG)
         self.render_button.grid(row=1, column=3, padx=14, pady=(0, 12))
         labels = ctk.CTkFrame(self, fg_color='transparent')
         labels.grid(row=2, column=0, sticky='ew', padx=24, pady=(8, 0))
         for col in (0, 1):
             labels.grid_columnconfigure(col, weight=1)
-        ctk.CTkLabel(labels, text=self.words('Original · ohne Halbbildfilter', 'Original · no deinterlacing'), text_color=MUTED).grid(row=0, column=0)
+        ctk.CTkLabel(labels, text=self.words('preview.original_no_deinterlacing'), text_color=MUTED).grid(row=0, column=0)
         self.method_label = ctk.CTkLabel(labels, text=self.method_text(), text_color=ACCENT)
         self.method_label.grid(row=0, column=1)
         self.player = VideoPlayer(self, language)
         self.player.grid(row=3, column=0, sticky='nsew', padx=24, pady=6)
-        self.status = ctk.CTkLabel(self, text=self.words('Wähle einen bewegten Ausschnitt. Beide Seiten laufen synchron, ohne Ton.', 'Choose an excerpt with motion. Both sides play in sync, without audio.'),
+        self.status = ctk.CTkLabel(self, text=self.words('preview.choose_an_excerpt_with_motion_both'),
             wraplength=830, text_color=MUTED, justify='left')
         self.status.grid(row=4, column=0, sticky='w', padx=24)
         self.progress = ctk.CTkProgressBar(self, progress_color=ACCENT)
@@ -201,18 +201,18 @@ class PreviewDialog(ctk.CTkToplevel):
         self.progress.grid(row=5, column=0, sticky='ew', padx=24, pady=10)
         buttons = ctk.CTkFrame(self, fg_color='transparent')
         buttons.grid(row=6, column=0, sticky='ew', padx=24, pady=(0, 18))
-        self.play_button = ctk.CTkButton(buttons, text=self.words('Erneut abspielen', 'Replay'), command=self.play, state='disabled')
+        self.play_button = ctk.CTkButton(buttons, text=self.words('preview.replay'), command=self.play, state='disabled')
         self.play_button.pack(side='left')
-        self.pause_button = ctk.CTkButton(buttons, text=self.words('Wiedergabe stoppen', 'Stop playback'), command=self.player.stop, state='disabled')
+        self.pause_button = ctk.CTkButton(buttons, text=self.words('preview.stop_playback'), command=self.player.stop, state='disabled')
         self.pause_button.pack(side='left', padx=8)
-        self.cancel_button = ctk.CTkButton(buttons, text=self.words('Abbrechen', 'Cancel'), command=self.cancel, state='disabled')
+        self.cancel_button = ctk.CTkButton(buttons, text=self.words('ocr_options.cancel'), command=self.cancel, state='disabled')
         self.cancel_button.pack(side='right')
-        self.notice = ctk.CTkLabel(self, text=self.words('Nur temporäre Clips. Keine Archivablage, keine OCR-Datenbank. Beim Schließen werden die Clips gelöscht.', 'Temporary clips only. No archive publication or OCR database. Clips are deleted when this window closes.'),
+        self.notice = ctk.CTkLabel(self, text=self.words('preview.temporary_clips_only_no_archive_publication'),
             wraplength=830, text_color=MUTED, font=('Inter', 11))
         self.notice.grid(row=7, column=0, sticky='w', padx=24, pady=(0, 14))
 
-    def words(self, de, en):
-        return de if self.de else en
+    def words(self, key):
+        return translate(self.language, key)
 
     def method_text(self):
         cfg = self.config_snapshot
@@ -243,7 +243,7 @@ class PreviewDialog(ctk.CTkToplevel):
                 widget.configure(state='disabled')
             self.cancel_button.configure(state='normal')
             self.progress.set(0)
-            self.status.configure(text=self.words('Temporärer Vergleich wird erstellt …', 'Creating a temporary comparison …'))
+            self.status.configure(text=self.words('preview.creating_a_temporary_comparison'))
             self.after(150, self.poll)
         except Exception as exc:
             messagebox.showerror(self.title(), str(exc), parent=self)
@@ -282,19 +282,19 @@ class PreviewDialog(ctk.CTkToplevel):
         if result_path.exists() and not session.cancelled_at:
             self.result = json.loads(result_path.read_text('utf8'))
             self.progress.set(1)
-            self.status.configure(text=self.words('Links: unveränderte Bildinhalte. Rechts: gewählte Restaurierung. Synchroner visueller Vergleich, ohne Ton.', 'Left: original image content. Right: selected restoration. Synchronized visual comparison, without audio.'))
+            self.status.configure(text=self.words('preview.left_original_image_content_right_selected'))
             self.play_button.configure(state='normal')
             self.pause_button.configure(state='normal')
             self.play()
         elif session.cancelled_at:
-            self.status.configure(text=self.words('Vorschau abgebrochen. Die Quelle wurde nicht verändert.', 'Preview cancelled. The source was not modified.'))
+            self.status.configure(text=self.words('preview.preview_cancelled_the_source_was_not'))
             session.cleanup()
             self.session = None
         elif session.process.returncode:
             try:
                 error = (session.directory/'error.log').read_text('utf8', errors='replace')[-1200:]
             except OSError:
-                error = self.words('Vorschau konnte nicht erstellt werden.', 'Could not create the preview.')
+                error = self.words('preview.could_not_create_the_preview')
             self.status.configure(text=error)
 
     def play(self):
@@ -307,7 +307,7 @@ class PreviewDialog(ctk.CTkToplevel):
     def cancel(self):
         if self.session:
             self.session.cancel()
-            self.status.configure(text=self.words('Vorschau wird beendet …', 'Stopping the preview …'))
+            self.status.configure(text=self.words('preview.stopping_the_preview'))
             self.cancel_button.configure(state='disabled')
 
     def close(self):

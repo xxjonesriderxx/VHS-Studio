@@ -25,9 +25,60 @@ internal static class Launcher
     private static bool interactive;
     private static ProgressDialog progress;
 
-    internal static string Local(string german, string english)
+    private static Dictionary<string, string> messages;
+
+    internal static string Local(string key)
     {
-        return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de" ? german : english;
+        if (messages == null)
+        {
+            string language = CultureInfo.CurrentUICulture.Name;
+            string state = Environment.GetEnvironmentVariable("VHS_STUDIO_STATE_DIR") ?? Root;
+            try
+            {
+                string path = Path.Combine(state, "settings.json");
+                if (File.Exists(path))
+                {
+                    var settings = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Utf8));
+                    object choice;
+                    if (settings != null &&
+                            (settings.TryGetValue("language_choice", out choice) || settings.TryGetValue("language", out choice))
+                            && choice is string && (string)choice != "system")
+                        language = (string)choice;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException
+                        || ex is InvalidOperationException)) throw;
+            }
+            language = language.ToLowerInvariant().Replace('_', '-');
+            var loaded = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var stream = Resource("payload.zip"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                foreach (string code in new[] { "en", language.Split('-')[0], language })
+                {
+                    if (!Regex.IsMatch(code, @"^[a-z0-9]+(?:-[a-z0-9]+)*$")) continue;
+                    var entry = zip.GetEntry("src/vhs_studio/locales/" + code + ".properties");
+                    if (entry == null) continue;
+                    using (var reader = new StreamReader(entry.Open(), Utf8))
+                    {
+                        string line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            int equal = line.IndexOf('=');
+                            if (equal < 1 || line.TrimStart().StartsWith("#")) continue;
+                            string name = line.Substring(0, equal);
+                            if (name.StartsWith("bootstrap.", StringComparison.Ordinal))
+                                loaded[name] = Regex.Unescape(line.Substring(equal + 1));
+                        }
+                    }
+                }
+            }
+            messages = loaded;
+        }
+        string value;
+        return messages.TryGetValue(key, out value) ? value : key;
     }
 
     [STAThread]
@@ -146,17 +197,17 @@ internal static class Launcher
             if (Ready(update)) return;
             if (!File.Exists(Path.Combine(app, "app.py")))
             {
-                Status(Local("Anwendung wird vorbereitet …", "Preparing the application …"), -1);
+                Status(Local("bootstrap.preparing_the_application"), -1);
                 StageDirectory(app, ExtractPayload);
             }
             if (!File.Exists(RuntimePython()))
             {
-                Status(Local("Python wird vom Originalanbieter geladen …", "Downloading Python from its publisher …"), 0);
+                Status(Local("bootstrap.downloading_python_from_its_publisher"), 0);
                 StageDirectory(runtime, InstallRuntime);
             }
             if (!update && !Ready(false))
             {
-                Status(Local("Python-Pakete werden eingerichtet …", "Installing Python packages …"), -1);
+                Status(Local("bootstrap.installing_python_packages"), -1);
                 RunSetup();
                 if (!Ready(false)) throw new InvalidDataException("Package setup did not complete for this release.");
             }
@@ -173,7 +224,7 @@ internal static class Launcher
             {
                 int code = ex.HResult & 0xffff;
                 if (code != 32 && code != 33) throw;
-                if (!announced) { Status(Local("Eine andere Installation wird abgeschlossen …", "Waiting for another installation to finish …"), -1); announced = true; }
+                if (!announced) { Status(Local("bootstrap.waiting_for_another_installation_to_finish"), -1); announced = true; }
                 Thread.Sleep(250);
             }
         }
@@ -256,7 +307,7 @@ internal static class Launcher
                 if (count > downloadSize) throw new InvalidDataException("Runtime exceeds expected size.");
                 output.Write(buffer, 0, n);
                 int pc = (int)(count * 100L / downloadSize);
-                if (last != pc) { Status(Local("Python wird vom Originalanbieter geladen …", "Downloading Python from its publisher …"), pc); last = pc; }
+                if (last != pc) { Status(Local("bootstrap.downloading_python_from_its_publisher"), pc); last = pc; }
             }
             if (count != downloadSize) throw new InvalidDataException("Incomplete runtime download.");
         }
@@ -264,7 +315,7 @@ internal static class Launcher
         {
             if (Hash(s) != runtimeHash) throw new InvalidDataException("Runtime digest mismatch.");
             s.Position = 0;
-            Status(Local("Python wird entpackt …", "Extracting Python …"), -1);
+            Status(Local("bootstrap.extracting_python"), -1);
             using (var gz = new GZipStream(s, CompressionMode.Decompress, true)) ExtractTar(gz, dir);
         }
         File.Delete(archive);
@@ -459,7 +510,7 @@ internal static class Launcher
             proc.ErrorDataReceived += output;
             proc.Start(); proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
             proc.WaitForExit();
-            if (proc.ExitCode != 0) throw new InvalidOperationException(Local("Paketinstallation fehlgeschlagen. Details: ", "Package installation failed. Details: ") + Path.Combine(Root, "bootstrap.log"));
+            if (proc.ExitCode != 0) throw new InvalidOperationException(Local("bootstrap.package_installation_failed_details") + Path.Combine(Root, "bootstrap.log"));
         }
     }
 
@@ -519,7 +570,7 @@ internal sealed class ProgressDialog : Form
         BackColor = Color.FromArgb(25, 36, 46);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10);
-        status = new Label { AutoEllipsis = true, Left = 22, Top = 22, Width = 416, Height = 34, Text = Launcher.Local("VHS Studio wird vorbereitet …", "Preparing VHS Studio …") };
+        status = new Label { AutoEllipsis = true, Left = 22, Top = 22, Width = 416, Height = 34, Text = Launcher.Local("bootstrap.preparing_vhs_studio") };
         bar = new ProgressBar { Left = 22, Top = 69, Width = 416, Height = 11, Style = ProgressBarStyle.Marquee };
         Controls.Add(status); Controls.Add(bar);
     }

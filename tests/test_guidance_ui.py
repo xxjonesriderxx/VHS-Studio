@@ -137,6 +137,8 @@ class GuidanceUi(unittest.TestCase):
                 menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
                 self.assertEqual(menu.get(),'Windows display language')
                 self.assertTrue(menu._text_label.cget('image'))
+                self.assertIn('Español', menu.cget('values'))
+                self.assertIn('简体中文', menu.cget('values'))
                 for index in range(3):
                     self.assertTrue(menu._dropdown_menu.entrycget(index,'image'))
                 menu.cget('command')('Deutsch');ui.update()
@@ -147,11 +149,63 @@ class GuidanceUi(unittest.TestCase):
                 dialog=[w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel)][0]
                 menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
                 self.assertEqual(menu.get(),'Deutsch')
-                menu.cget('command')('Systemsprache');ui.update()
+                for name, code, decimal in (('Español', 'es', '0,5'), ('简体中文', 'zh', '0.5')):
+                    ui.rate.set(1)
+                    menu.cget('command')(name);ui.update()
+                    self.assertEqual(ui.language, code)
+                    self.assertEqual(ui.settings_snapshot()['language_choice'], code)
+                    self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
+                    self.assertIn(decimal, ui.rate_label.cget('text'))
+                    dialog=next(w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel))
+                    menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
+                    self.assertEqual(menu.get(), name)
+                menu.cget('command')(ui.t('ui.windows_display_language'));ui.update()
                 self.assertEqual(ui.language,'en')
                 self.assertEqual(ui.settings_snapshot()['language_choice'],'system')
                 self.assertEqual(ui.plan,[dict(input='fixture.mkv')])
             finally:dispose(ui)
+
+    def test_manual_update_queues_until_the_current_job_finishes(self):
+        from vhs_studio.runtime import app_updates
+
+        with patch.object(app.preferences, 'load', return_value={'language_choice':'en', 'guidance_enabled':False}), \
+             patch.object(app.preferences, 'save'), patch('vhs_studio.automation.register_instance'), \
+             patch.object(app.Studio, 'focus_force'), patch.object(app.Studio, 'updates_supported', return_value=True), \
+             patch.dict(app.os.environ, {'VHS_STUDIO_OFFLINE':'0'}), \
+             patch.object(app_updates, 'latest', return_value={'version':'2027-01-01'}), \
+             patch.object(app_updates, 'stage', return_value=Path('update.exe')), \
+             patch.object(app_updates, 'other_instances', return_value=False), \
+             patch.object(app_updates, 'needs_elevation', return_value=True), \
+             patch.object(app.messagebox, 'askyesno', return_value=True) as confirm, \
+             patch.object(app_updates, 'launch_helper', return_value='cancelled') as launch:
+            ui = app.Studio()
+            try:
+                ui.show_settings()
+                ui.update()
+                self.assertEqual(ui.settings_update_button.cget('text'), 'Check for updates')
+                with patch.object(ui, 'jobs_block_update', return_value=True):
+                    ui.settings_update_button.invoke()
+                    deadline = time.monotonic() + 3
+                    while ui.update_result[0] != 'ready' and time.monotonic() < deadline:
+                        ui.update()
+                        time.sleep(.01)
+                    ui.update()
+                    self.assertEqual(ui.update_result, ('ready', Path('update.exe')))
+                    self.assertEqual(ui.settings_update_button.cget('text'), 'Check for updates')
+                    self.assertEqual(ui.settings_update_button.cget('state'), 'disabled')
+                    confirm.assert_called_once()
+                    launch.assert_not_called()
+                ui.observed_records = []
+                ui.schedule_update_poll(0)
+                ui.update()
+                self.assertEqual(confirm.call_count, 2)
+                self.assertIn('2027-01-01', confirm.call_args.args[1])
+                launch.assert_called_once()
+                self.assertTrue(launch.call_args.kwargs['elevate'])
+                self.assertTrue(ui.winfo_exists())
+                self.assertEqual(ui.settings_update_label.cget('text'), 'Update deferred')
+            finally:
+                dispose(ui)
 
     def test_ocr_fifty_percent_settings_and_apply_label_fit(self):
         from vhs_studio.ui.ocr_options_ui import open_options

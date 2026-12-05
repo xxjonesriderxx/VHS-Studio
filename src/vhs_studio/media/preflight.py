@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import shutil
 from urllib.parse import urlsplit
+from vhs_studio.i18n import translate
 from vhs_studio.data import archive_layout
 
 
@@ -43,7 +44,6 @@ def planned_transfers(cfg, job):
 
 def components_text(language='de', cfg=None):
     from vhs_studio.runtime import runtime_components as runtime
-    de = language == 'de'
     state = runtime.status()
     manifest = runtime.manifest() or {}
     needed = {'media'}
@@ -51,32 +51,31 @@ def components_text(language='de', cfg=None):
         needed.add('qtgmc')
     if cfg and cfg.get('upscale'):
         needed.add('openproteus')
-    lines = [('Komponenten auf diesem Rechner' if de else 'Components on this computer'), '']
+    lines = [(translate(language, 'preflight.components_on_this_computer')), '']
     for pack in state.get('packs', []):
         name = pack['name']
-        status = ('vorhanden' if de else 'available') if pack['present'] else ('noch nicht geladen' if de else 'not downloaded')
-        selected = ('für diese Auswahl benötigt' if de else 'needed for this selection') if name in needed else ('optional' if de else 'optional')
+        status = (translate(language, 'preflight.available')) if pack['present'] else (translate(language, 'preflight.not_downloaded'))
+        selected = (translate(language, 'preflight.needed_for_this_selection')) if name in needed else (translate(language, 'preflight.optional'))
         size = pack.get('download_bytes', 0)/1024**2
         spec = manifest.get('packs', {}).get(name, {})
         archives = spec.get('archives', [spec])
         hosts = sorted({urlsplit(item.get('url', '')).hostname or '' for item in archives})
         lines += [f'{name} · {status} · {selected}', f'  {size:.1f} MiB · '+', '.join(x for x in hosts if x)]
         if name == 'openproteus':
-            lines.append('  OpenProteus: CC BY-NC 4.0 · '+('nur nichtkommerziell; Vulkan-GPU erforderlich.' if de else 'noncommercial only; Vulkan GPU required.'))
+            lines.append('  OpenProteus: CC BY-NC 4.0 · '+(translate(language, 'preflight.noncommercial_only_vulkan_gpu_required')))
     if not state.get('packs'):
-        lines.append('Entwicklungsumgebung; siehe THIRD-PARTY-NOTICES.md.' if de else 'Development environment; see THIRD-PARTY-NOTICES.md.')
-    lines += ['', 'Downloads stammen aus den gepinnten Originalquellen und werden per SHA-256 geprüft. Fremdkomponenten behalten ihre eigenen Lizenzen; siehe THIRD-PARTY-NOTICES.md. Vorhandene Komponenten können offline wiederverwendet werden.' if de else 'Downloads use pinned upstream sources and SHA-256 verification. Third-party components retain their own licenses; see THIRD-PARTY-NOTICES.md. Available components can be reused offline.']
+        lines.append(translate(language, 'preflight.development_environment_see_third_party_notices'))
+    lines += ['', translate(language, 'preflight.downloads_use_pinned_upstream_sources_and')]
     return '\n'.join(lines)
 
 
 def report(cfg, jobs, language='de'):
-    de = language == 'de'
     profile = {'av1':'AV1 / 10', 'compatible':'H.264 / 8'}.get(cfg.get('output_profile'), 'HEVC / H.265 / 10')
     duration = sum(float(job['seconds']) for job in jobs)
-    lines = [('Geplante Verarbeitung' if de else 'Your processing plan'), '',
-             (f'{len(jobs)} Dateien · {duration/60:.1f} Minuten Aufnahme' if de else f'{len(jobs)} files · {duration/60:.1f} minutes of footage'),
-             ('Archivmodus: Frühere Fassungen werden nach Prüfung verschoben.' if de else 'Archive mode: prior versions move after verification.') if cfg.get('archive') else ('Export: Quellen bleiben an ihrem Ort.' if de else 'Export: sources stay in place.'),
-             (f'Ausgabe: {profile} Bit / AAC' if de else f'Output: {profile} bit / AAC'),
+    lines = [(translate(language, 'preflight.your_processing_plan')), '',
+             translate(language, 'preflight.recordings_duration', count=len(jobs), minutes=duration / 60),
+             (translate(language, 'preflight.archive_mode_prior_versions_move_after')) if cfg.get('archive') else (translate(language, 'preflight.export_sources_stay_in_place')),
+             (translate(language, 'preflight.output_profile_bit_aac', profile=profile)),
              '']
     target = Path(cfg['output']).resolve()
     existing = target
@@ -84,32 +83,32 @@ def report(cfg, jobs, language='de'):
         existing = existing.parent
     try:
         free = shutil.disk_usage(existing).free/1024**3
-        lines.append((f'Am Ziel verfügbar: {free:.1f} GiB.' if de else f'Available at destination: {free:.1f} GiB.'))
+        lines.append((translate(language, 'preflight.available_at_destination_free_1f_gib', free=free)))
     except OSError:
-        lines.append('Freier Speicher konnte nicht ermittelt werden.' if de else 'Free space could not be checked.')
-    lines += [('Ausgabegröße und Laufzeit hängen vom Material ab. Während der Verarbeitung liegen Zwischenfassungen zusätzlich im Zielordner; dies ist keine Speicherplatzgarantie.' if de else 'Output size and runtime depend on the footage. Temporary intermediate files also occupy the destination during processing; this is not a free-space guarantee.'), '']
+        lines.append(translate(language, 'preflight.free_space_could_not_be_checked'))
+    lines += [(translate(language, 'preflight.output_size_and_runtime_depend_on')), '']
     destinations = set()
     for job in jobs:
-        lines += [job['name'], '  '+job['action'], '  '+('Verarbeitet aus: ' if de else 'Processed from: ')+job['input']]
+        lines += [job['name'], '  '+job['action'], '  '+(translate(language, 'preflight.processed_from'))+job['input']]
         transfers = planned_transfers(cfg, job)
         if not transfers:
-            lines.append('  Nur Analyse; keine neue Videofassung.' if de else '  Analysis only; no new video rendition.')
+            lines.append(translate(language, 'preflight.analysis_only_no_new_video_rendition'))
         for transfer in transfers:
             target = transfer['target']
             if transfer['kind'] == 'render':
-                label = 'Neue Fassung: ' if de else 'New rendition: '
+                label = translate(language, 'preflight.new_rendition')
             else:
-                label = ('Verschieben: ' if de else 'Move: ')+transfer['source']+' → '
+                label = (translate(language, 'preflight.move'))+transfer['source']+' → '
             lines.append('  '+label+target)
             if transfer['backup']:
-                lines.append('  '+('Vorherige Fassung sichern: ' if de else 'Back up prior rendition: ')+transfer['backup'])
+                lines.append('  '+(translate(language, 'preflight.back_up_prior_rendition'))+transfer['backup'])
             if (Path(target).exists() and not transfer['backup']) or target in destinations:
-                lines.append('  ⚠ '+('Ziel existiert bereits oder ist doppelt geplant; diese Datei kann nicht veröffentlicht werden.' if de else 'Destination already exists or is planned twice; this file cannot be published.'))
+                lines.append('  ⚠ '+(translate(language, 'preflight.destination_already_exists_or_is_planned')))
             destinations.add(target)
             if transfer['backup'] and Path(transfer['backup']).exists():
-                lines.append('  ⚠ '+('Sicherungsziel existiert bereits.' if de else 'Backup destination already exists.'))
+                lines.append('  ⚠ '+(translate(language, 'preflight.backup_destination_already_exists')))
         lines.append('')
     if cfg.get('ocr'):
-        lines += [('Datums-OCR: Rohfunde und Prüfdaten werden unter folgendem Ordner gespeichert:' if de else 'Date OCR: raw findings and reviews are stored in:'), str(archive_layout.data_folder(Path(cfg['output']))), ('OCR-Daten bestätigen kein Ereignisdatum. Es werden keine Videos automatisch geschnitten.' if de else 'OCR does not verify event dates. Videos are never split automatically.'), '']
+        lines += [(translate(language, 'preflight.date_ocr_raw_findings_and_reviews')), str(archive_layout.data_folder(Path(cfg['output']))), (translate(language, 'preflight.ocr_does_not_verify_event_dates')), '']
     lines.append(components_text(language, cfg))
     return '\n'.join(lines)

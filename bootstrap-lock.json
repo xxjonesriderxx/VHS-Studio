@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-29",
+  "version": "2026-12-05",
   "python": {
     "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261123/cpython-3.12.16+20261123-x86_64-pc-windows-msvc-install_only.tar.gz",
     "sha256": "93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5",

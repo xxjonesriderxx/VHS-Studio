@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from vhs_studio.i18n import translate
 from vhs_studio.jobs import local_jobs
 
 
@@ -48,24 +49,23 @@ def legacy_logs(output):
 
 
 def view(record, language='de'):
-    de=language=='de'
-    def t(german,english):return german if de else english
+    def t(key): return translate(language, key)
     cfg=record.get('config',{})
     kind=record.get('kind','processing')
     ending=record.get('completion') or {}
     current=record.get('current') or {}
     progress=record.get('progress') or {}
     running=active(record)
-    origin={'api':'MCP / API','manual':'MCP / API','gui':'GUI','autostart':'Autostart'}.get(record.get('origin'),'MCP / API')
-    task={'scan':t('Dateiprüfung','File check'),'preview':t('Vorschau','Preview')}.get(kind,t('Restaurierung','Restoration'))
-    state=t('Läuft','Running') if running else {
-        'plan':t('Geprüft','Checked'),'done':t('Fertig','Completed'),
-        'paused':t('Pausiert','Paused'),'cancelled':t('Abgebrochen','Cancelled'),
-        'fatal':t('Fehler','Failed')}.get(ending.get('event'),t('Unterbrochen','Interrupted'))
+    origin={'gui':'GUI','autostart':t('ui.auto_start')}.get(record.get('origin'),'MCP / API')
+    task={'scan':t('job_observer.file_check'),'preview':t('job_observer.preview')}.get(kind,t('job_observer.restoration'))
+    state=t('job_observer.running') if running else {
+        'plan':t('job_observer.checked'),'done':t('job_observer.completed'),
+        'paused':t('job_observer.paused'),'cancelled':t('job_observer.cancelled'),
+        'fatal':t('job_observer.failed')}.get(ending.get('event'),t('job_observer.interrupted'))
     jobs=cfg.get('jobs',[]) or (ending.get('jobs',[]) if kind=='scan' else [])
     if kind=='preview':
         jobs=[dict(name=Path(cfg.get('source','')).name,input=cfg.get('source',''),
-                   seconds=cfg.get('duration',0),action=t('Vorschau','Preview'))]
+                   seconds=cfg.get('duration',0),action=t('job_observer.preview'))]
     results={row['index']:row for row in record.get('results',[]) if 'index' in row}
     rows=[]
     for index,job in enumerate(jobs):

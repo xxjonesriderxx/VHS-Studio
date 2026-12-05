@@ -13,6 +13,8 @@ class LanguageMenu(ctk.CTkOptionMenu):
         self._flags = {}
         for label,code in choices.items():
             code = system_language if code == 'system' else code
+            if code not in ('de', 'en'):
+                continue
             image = Image.new('RGB', (60,40), '#19325b')
             draw = ImageDraw.Draw(image)
             if code == 'de':
@@ -29,7 +31,8 @@ class LanguageMenu(ctk.CTkOptionMenu):
             size = (round(self._apply_widget_scaling(24)),round(self._apply_widget_scaling(16)))
             self._flags[label] = ImageTk.PhotoImage(image.resize(size,Image.Resampling.LANCZOS),master=self)
         for index,label in enumerate(choices):
-            self._dropdown_menu.entryconfigure(index,image=self._flags[label],compound='left')
+            if label in self._flags:
+                self._dropdown_menu.entryconfigure(index,image=self._flags[label],compound='left')
         self.set(self.get())
 
     def set(self, value):

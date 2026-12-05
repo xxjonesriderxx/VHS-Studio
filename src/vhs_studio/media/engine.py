@@ -13,6 +13,7 @@ import time
 import uuid
 from fractions import Fraction
 from contextlib import closing
+from vhs_studio.i18n import translate
 from vhs_studio.runtime import runtime_components as runtime
 from vhs_studio.data import archive_layout
 
@@ -490,11 +491,11 @@ def worker(config,event_file):
     EVENTS=open(event_file,"a",encoding="utf8",buffering=1)
     JOB_EVENTS=None
     cfg=json.loads(Path(config).read_text("utf8"))
-    def notify(title_de,title_en,body_de,body_en):
+    language = cfg.get('language', 'en')
+    def notify(title_key, body):
         if not cfg.get('scan_only') and cfg.get('notifications',True):
             from vhs_studio.runtime.notifications import send
-            de=cfg.get('language','en')=='de'
-            send(title_de if de else title_en,body_de if de else body_en)
+            send(translate(language, title_key), body)
     STOP_FILE=Path(config).parent/"stop"
     OCR_RATE=float(cfg.get("ocr_rate",1.0))
     from vhs_studio.jobs.work_policy import WorkPolicy
@@ -510,9 +511,7 @@ def worker(config,event_file):
         record, JOB_EVENTS = register(config, event_file)
         emit("registered",job_id=record["id"])
         refresh_policy()
-        notify('VHS Studio · Autostart gestartet' if cfg.get('startup') else 'VHS Studio · Restaurierung gestartet',
-               'VHS Studio · Auto-start began' if cfg.get('startup') else 'VHS Studio · Restoration started',
-               'Der geplante Videolauf wurde gestartet.','The scheduled video batch has started.')
+        notify('notification.vhs_studio_auto_start_began' if cfg.get('startup') else 'notification.vhs_studio_restoration_started', translate(language, 'notification.the_scheduled_video_batch_has_started'))
         def dependency_progress(name,current,total):
             check_cancel()
             emit('progress',progress=current/max(total,1),label=f'Komponenten laden · {name} · {current/1e6:.1f}/{total/1e6:.1f} MB')
@@ -583,21 +582,16 @@ def worker(config,event_file):
                 if cfg["ocr"]:
                     export_ocr(db,logdir)
                 if paused:
-                    notify('VHS Studio · Lauf pausiert','VHS Studio · Batch paused',
-                        'Fertiges Video abgelegt. Ausstehende Videos können fortgesetzt werden.',
-                        'Completed video saved. Remaining recordings can be resumed.')
+                    notify('notification.vhs_studio_batch_paused', translate(language, 'notification.completed_video_saved_remaining_recordings_can'))
                 elif not STOP_FILE.exists():
                     emit("done",total=len(jobs),failed=failed,output=str(output))
-                    notify('VHS Studio · Lauf abgeschlossen','VHS Studio · Batch complete',
-                        f'{len(jobs)-failed} erfolgreich, {failed} Fehler. Der geplante Lauf ist beendet.',
-                        f'{len(jobs)-failed} successful, {failed} failed. The scheduled batch has finished.')
+                    notify('notification.vhs_studio_batch_complete', translate(language, 'notification.count_successful_failed_failed_the_scheduled', count=len(jobs) - failed, failed=failed))
                 else:
-                    notify('VHS Studio · Lauf abgebrochen','VHS Studio · Batch cancelled',
-                        'Fertige Ergebnisse bleiben erhalten.','Completed outputs have been kept.')
+                    notify('notification.vhs_studio_batch_cancelled', translate(language, 'notification.completed_outputs_have_been_kept'))
                 shutil.copyfile(event_file,logdir/("Lauf-"+time.strftime("%Y%m%d-%H%M%S")+".jsonl"))
     except BaseException as exc:
         emit("fatal",message=str(exc))
-        notify('VHS Studio · Lauf fehlgeschlagen','VHS Studio · Batch failed',str(exc),str(exc))
+        notify('notification.vhs_studio_batch_failed', str(exc))
         raise
     finally:
         POLICY=None

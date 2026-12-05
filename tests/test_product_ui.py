@@ -226,9 +226,9 @@ class ProductUiTests(unittest.TestCase):
                 studio.source.focus_set()
                 studio.update()
                 self.assertIsNotNone(studio.focus_get())
-                for language in ('de', 'en'):
+                for language in ('de', 'en', 'es', 'zh'):
                     if studio.language != language:
-                        studio.switch_language()
+                        studio.switch_language(language)
                     for tab in ('Dateien', 'Protokoll', 'Datumsfunde', 'Aufnahme-Notizen'):
                         studio.tabs.set(studio.t(tab))
                         studio.update()
@@ -276,11 +276,11 @@ class ProductUiTests(unittest.TestCase):
                 studio.output_profile.set(studio.t('H.264 · 8 Bit'))
                 studio.rate.set(1)
                 studio.plan = [{'path': 'unchanged.mkv'}]
-                studio.switch_language()
+                studio.switch_language('en')
                 self.assertEqual(studio.language, 'en')
                 self.assertEqual(studio.rate_label.cget('text'), 'Scan frequency · 0.5 fps')
                 self.assertEqual(studio.settings_snapshot()['output_profile'], 'compatible')
-                studio.switch_language()
+                studio.switch_language('de')
                 self.assertEqual(studio.rate_label.cget('text'), 'Scan-Raster · 0,5 Bild/s')
                 self.assertEqual(studio.plan, [{'path': 'unchanged.mkv'}])
                 self.assertEqual(studio.settings_snapshot()['output_profile'], 'compatible')

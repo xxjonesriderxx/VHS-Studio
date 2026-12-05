@@ -17,7 +17,7 @@ class RepositoryContents(unittest.TestCase):
         for name in SOURCE_FILES:
             self.assertFalse(Path(name).is_absolute())
             self.assertNotIn('..',Path(name).parts)
-            self.assertIn(Path(name).suffix,('.py','.json','.txt','.md','.ico',''))
+            self.assertIn(Path(name).suffix,('.py','.json','.txt','.md','.ico','.properties',''))
             self.assertTrue((ROOT/name).is_file(),name)
         package={path.relative_to(ROOT).as_posix() for path in (ROOT/'src/vhs_studio').rglob('*.py')}
         self.assertTrue(package.issubset(SOURCE_FILES))

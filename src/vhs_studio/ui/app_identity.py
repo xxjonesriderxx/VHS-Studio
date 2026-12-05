@@ -4,6 +4,7 @@ import hashlib
 import sys
 
 APP_ID='VHSStudio.Portable'
+MAIN_WINDOW_TITLE='app.window_title'
 
 
 def initialize():

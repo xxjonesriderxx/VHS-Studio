@@ -202,8 +202,9 @@ there is no endless retry loop. Disabling startup prevents future launches,
 but does not cancel an already running processing job. GUI preferences and the
 startup profile remain on the current user's machine when the EXE is copied.
 
-OCR SQLite/JSON/CSV and processing logs remain inside the chosen destination:
-`_Administration\VHS-Studio` (or existing German `_Verwaltung\VHS-Studio`). Preferences do not move those results to an AI service.
+VHS Studio stores OCR SQLite/JSON/CSV files and processing logs in
+`_Administration\VHS-Studio` inside the chosen destination. These results stay
+on the local machine.
 
 ## Visual review write-back
 

@@ -14,6 +14,7 @@ from typing import Literal
 import uuid
 
 from vhs_studio.app_version import VERSION
+from vhs_studio.i18n import available_languages
 from vhs_studio.jobs import local_jobs
 JOBS=local_jobs.root()
 
@@ -64,7 +65,7 @@ def create_server():
         cpu_cores: int | None=Field(default=None,ge=1,le=64,description="Legacy compatibility field. Priority policies no longer impose affinity limits.")
         archive: bool=False
         notifications: bool=True
-        language: Literal['de','en']='en'
+        language: str='en'
 
     mcp=FastMCP("VHS Studio",instructions="Restore digitised VHS recordings locally. Scan first, inspect the plan, then start_processing. Archive mode moves prior versions into archive folders. Export mode preserves inputs. OCR dates are clues and require visual verification. No cloud upload.")
 
@@ -153,7 +154,7 @@ def create_server():
         return source,info,review_frames.extract(source,second)
 
     @mcp.tool()
-    def get_processing_plan(scan_id: str,language: Literal['de','en']='en') -> dict:
+    def get_processing_plan(scan_id: str,language: str='en') -> dict:
         """Read the completed scan's human-readable output plan, moves and disk estimate. Does not process footage."""
         from vhs_studio.media.preflight import report
         cfg,plan=completed_scan(scan_id)
@@ -269,7 +270,7 @@ def create_server():
 
     @mcp.tool()
     def update_settings(options: dict | None=None,source: str | None=None,output: str | None=None,
-                        language_choice: Literal['system','de','en'] | None=None,
+                        language_choice: str | None=None,
                         guidance_enabled: bool | None=None) -> dict:
         """Merge saved GUI preferences for the next GUI launch. options uses get_options' processing schema; only supplied values change. language_choice=system follows Windows display language. Does not mutate an active GUI/job or the separate startup profile; never starts processing."""
         from vhs_studio.data import preferences
@@ -288,6 +289,8 @@ def create_server():
             if value is not None:saved[key]=str(Path(value).expanduser().resolve()) if value else ''
         if language_choice is None and 'language' in changes:language_choice=changes['language']
         if language_choice is not None:
+            if language_choice not in ('system', *available_languages()):
+                raise ValueError('Unknown interface language.')
             saved['language_choice']=language_choice
             saved['language']=preferences.system_language() if language_choice=='system' else language_choice
         if guidance_enabled is not None:saved['guidance_enabled']=guidance_enabled
@@ -392,7 +395,7 @@ def create_server():
                       provider, evidence, model, confirmed_date, boundary_second, uncertainty_second)
 
     @mcp.tool()
-    def read_ocr(job_id: str,language: Literal["de","en"]="en") -> dict:
+    def read_ocr(job_id: str,language: str="en") -> dict:
         """Return OCR export paths and a frame-by-frame verification prompt for a processing job."""
         folder=location(job_id)
         cfg=json.loads((folder/"config.json").read_text("utf8"))

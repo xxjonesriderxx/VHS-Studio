@@ -60,6 +60,7 @@ SOURCE_FILES = (
     'src/vhs_studio/ui/ocr_options_ui.py',
     'src/vhs_studio/ui/preview_ui.py',
     'src/vhs_studio/ui/review_ui.py',
+    'src/vhs_studio/ui/startup_tray.py',
     'src/vhs_studio/ui/tape_progress.py',
     'src/vhs_studio/ui/ui_controls.py',
     'src/vhs_studio/ui/ui_guidance.py',
@@ -75,7 +76,8 @@ SOURCE_FILES = (
     'docs/AI-CONTROL.md',
     'docs/DEVELOPMENT.md',
     'docs/THIRD-PARTY-NOTICES.md',
-)
+) + tuple(path.relative_to(ROOT).as_posix()
+          for path in sorted((ROOT / 'src/vhs_studio/locales').glob('*.properties')))
 
 
 def sha256(path):

@@ -16,5 +16,8 @@ vhs-studio = "vhs_studio.app:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+vhs_studio = ["locales/*.properties"]
+
 [tool.setuptools.dynamic]
 version = {attr = "vhs_studio.app_version.PACKAGE_VERSION"}

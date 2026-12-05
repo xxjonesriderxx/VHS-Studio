@@ -46,6 +46,15 @@ An editable installation also exposes the `vhs-studio` entry point. The package
 version is derived from the single date-based `VERSION` value, using dots for
 Python package metadata. No second version needs to be maintained.
 
+## Interface languages
+
+The UTF-8 files in `src/vhs_studio/locales/` contain the interface text. To add
+a language, copy `en.properties` to a file named for the language code and
+translate the values, including `language.name`. Keep the keys and named
+placeholders such as `{count}`. The menu and build pick up the file
+automatically. Use `\n` for line breaks and `\\` for a literal backslash.
+Use `\u0020` for a space at the end of a value. Missing entries use English.
+
 Optional local `builddeps/` and `vendor/` development dependencies are discovered
 in one place, `vhs_studio.paths`; application modules use normal package imports.
 `python -S` bypasses this convenience to check the standard-library-only test

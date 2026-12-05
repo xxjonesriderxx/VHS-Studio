@@ -1,4 +1,5 @@
 """Per-user preferences and opt-in login startup. Never requires elevation."""
+from vhs_studio.i18n import resolve_language, translate
 from vhs_studio.paths import resource_root
 import hashlib
 import ctypes
@@ -11,16 +12,17 @@ import sys
 import time
 import sqlite3
 from vhs_studio.data.archive_layout import sqlite_read_uri
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 
 def system_language():
     """Use the user's Windows display language, rather than regional formatting."""
+    import locale
     try:
-        return 'de' if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 0x07 else 'en'
+        language = locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage())
     except (AttributeError,OSError):
-        import locale
-        return 'de' if (locale.getlocale()[0] or '').lower().replace('-','_').split('_')[0]=='de' else 'en'
+        language = locale.getlocale()[0]
+    return resolve_language(language)
 
 def state_dir():
     return Path(os.environ.get('VHS_STUDIO_STATE_DIR') or Path(os.environ.get('LOCALAPPDATA', Path.home()))/'VHS Studio')
@@ -344,7 +346,7 @@ def _result_outputs(cfg, job, result):
     return sorted(outputs)
 
 
-def run_startup():
+def run_startup(*, show_tray=False):
     """One batch per login. Completion ledger prevents repeats in export mode."""
     import msvcrt
     from vhs_studio.mcp_server import serve
@@ -363,14 +365,13 @@ def run_startup():
         write_json(root/'autostart-status.json', dict(updated=time.strftime('%Y-%m-%d %H:%M:%S'), **fields))
         if fields.get('state') in ('nothing_pending','error') and cfg.get('notifications',True):
             from vhs_studio.runtime.notifications import send
-            de=cfg.get('language','en')=='de'
             if fields['state']=='nothing_pending':
-                send('VHS Studio · Autostart abgeschlossen' if de else 'VHS Studio · Auto-start complete',
-                     'Keine ausstehenden Dateien für diesen Lauf.' if de else 'No pending recordings for this batch.')
+                send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_complete'),
+                     translate(cfg.get('language', 'en'), 'preferences.no_pending_recordings_for_this_batch'))
             else:
-                send('VHS Studio · Autostart fehlgeschlagen' if de else 'VHS Studio · Auto-start failed',fields.get('error',''))
+                send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_failed'),fields.get('error',''))
     cfg={}
-    with (root/'autostart.lock').open('a+b') as lock:
+    with (root/'autostart.lock').open('a+b') as lock, ExitStack() as ui:
         lock.seek(0)
         if not lock.read(1):
             lock.write(b'0'); lock.flush()
@@ -384,6 +385,13 @@ def run_startup():
             if not profile.get('enabled'):
                 return
             cfg=profile['config']
+            if show_tray and sys.platform == 'win32':
+                try:
+                    from vhs_studio.ui.startup_tray import startup_tray
+                except ImportError:
+                    pass
+                else:
+                    ui.enter_context(startup_tray(cfg.get('language', system_language())))
             options={k:v for k,v in cfg.items() if k not in ('source','output','gentle')}
             limit=options.get('limit',2)
             options['limit']=0

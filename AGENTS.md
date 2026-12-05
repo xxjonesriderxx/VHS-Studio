@@ -37,6 +37,26 @@
   Run meaningful regression checks; do not claim screenshot inspection if tools
   did not permit it. Do not treat a tutorial as a substitute for clear controls.
 
+## Public README
+
+- Write for someone visiting the GitHub project for the first time. Start with
+  what VHS Studio helps them do and one direct Windows download link. Place the
+  app screenshot immediately below that introduction, followed by a short list
+  of distinct things they can do with the app.
+- Guide readers through one safe first run with the actual button labels, a
+  test recording and a separate export destination. Briefly explain what
+  happens to source recordings, where results can be found, and how to select a
+  language or reopen an autostart job.
+- Document public defaults and verify paths against a fresh archive.
+  Keep compatibility details for an individual installation in local notes.
+- Keep detailed settings, codec and hardware comparisons, troubleshooting,
+  builds and automation in the app help or linked documentation. Keep help,
+  privacy and license information easy to find at the end.
+- Verify the download link, relative links, UI labels, supported platforms and
+  languages against the project. Use a screenshot with sample data and
+  refresh it when visible controls or layout change. Have two agents review
+  substantial README revisions independently when agents are available.
+
 ## Data and working practices
 
 - Preserve original video and raw OCR evidence. A camera stamp, a corrected OCR

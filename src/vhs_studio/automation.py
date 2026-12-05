@@ -18,7 +18,7 @@ ok=false means failure. Paths are local absolute paths. No cloud upload.
 5. read_job_logs(job_id,cursor=0,limit=100): reuse next_cursor for live logs.
 6. get_job_status: inspect per-video results, completion and failures, not only
    process exit. cancel_job(job_id) requests safe cooperative cancellation.
-7. read_ocr(job_id,language='de'|'en'): JSON/CSV/SQLite paths and review prompt.
+7. read_ocr(job_id,language='en'): JSON/CSV/SQLite paths and review prompt in an installed language.
    OCR is a clue, not verified truth. Inspect original frames before proposing
    cuts. This app does not automatically split footage from OCR results.
 list_jobs(limit=20) lists persistent GUI, API/MCP and login startup jobs.
@@ -63,7 +63,7 @@ manual markers. Export is a plain .txt reference list, not embedded chapters.
 get_settings() reads saved GUI preferences and the separate startup profile.
 update_settings(options,source,output,language_choice,guidance_enabled) merges
 only supplied preferences for the next launch. options uses the processing
-schema; language_choice is system/de/en. No live GUI/job/startup change occurs.
+schema. Use system or an installed language code for language_choice. No live GUI/job/startup change occurs.
 configure_autostart(enabled,scan_id=null) explicitly enables/replaces a saved
 CURRENT USER login profile from a completed scan, or disables startup. Never
 enable it merely to test. No admin rights, processing or downloads are needed.
