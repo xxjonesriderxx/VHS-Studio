@@ -33,7 +33,7 @@ class LocalJobs(unittest.TestCase):
     def register(self):
         workspace=self.base/"temporary-gui";workspace.mkdir()
         source=self.base/"source.mkv";source.write_text("identity fixture, not video")
-        cfg=dict(source=str(self.base),output=str(self.base/"out"),scan_only=False,
+        cfg=dict(source=str(self.base),output=str(self.base/"out"),scan_only=False,upscale=True,
                  jobs=[dict(path=str(source),input=str(source)),dict(path=str(source),input=str(source))])
         config=workspace/"config.json";config.write_text(json.dumps(cfg),encoding="utf8")
         record,mirror=local_jobs.register(config,workspace/"events.jsonl")
@@ -45,6 +45,7 @@ class LocalJobs(unittest.TestCase):
         mirror.write(json.dumps(dict(event="paused",next_index=1,remaining=1))+"\n");mirror.flush()
         with patch.object(FakeProcess,"is_running",return_value=False):
             cfg=local_jobs.resume_config(record["id"])
+        self.assertEqual(cfg['upscale_model'],'OpenProteus')
         self.assertEqual(len(cfg["jobs"]),1)
         self.assertFalse(cfg["startup"])
         self.assertTrue((local_jobs.location(record["id"])/"events.jsonl").is_file())
@@ -129,6 +130,38 @@ class LocalJobs(unittest.TestCase):
             self.assertEqual(len(jobs),count)
             if jobs:self.assertTrue(jobs[0]['replace'])
 
+    def test_renamed_upscales_are_only_eligible_for_ocr(self):
+        from vhs_studio.media import engine, preflight, preview
+        cfg=dict(source=str(self.base),output=str(self.base/'out'),archive=True,replace=True,
+                 deinterlace=True,upscale=True,ocr=False)
+        for name,metadata,expected in [
+            ('Urlaub.mp4',dict(processing=dict(upscale=True,upscale_model='Real-ESRGAN')),'Real-ESRGAN'),
+            ('Archiv.mp4',dict(processing=dict(upscale=True)),'OpenProteus'),
+            ('Neu.mp4',dict(output=dict(stage='OpenProteus')),'OpenProteus'),
+            ('Tape - OpenProteus (1).mp4',{},None),
+            ('Tape - Real-ESRGAN - Kopie.mp4',{},None),
+        ]:
+            with self.subTest(name=name):
+                path=self.base/name
+                def probe(_):
+                    return dict(seconds=1,interlaced=False,format=dict(tags={'VHS_STUDIO':json.dumps(metadata)}))
+                self.assertIsNone(engine.inspect_recording(cfg,self.base,path,probe))
+                job=engine.inspect_recording(dict(cfg,ocr=True),self.base,path,probe)
+                self.assertEqual(job['action'],'Datums-OCR')
+                self.assertEqual(job['existing_upscale'],expected)
+                self.assertFalse(preferences._processing_identity(cfg,job)['upscale'])
+                self.assertEqual(preflight.planned_transfers(cfg,job),[])
+                with self.assertRaises(ValueError):
+                    preview.preview_options(cfg,job)
+
+    def test_upscale_validation_rejects_missing_or_wrong_model(self):
+        from vhs_studio.media import engine
+        for fields in ({},dict(upscale=True,upscale_model='OpenProteus',upscale_factor=2,
+                              upscale_model_id='2x_OpenProteus_Compact_i2_70K')):
+            info=dict(format=dict(tags=dict(vhs_studio=json.dumps(dict(processing=fields)))))
+            with patch.object(engine,'probe',return_value=info),self.assertRaisesRegex(ValueError,'metadata'):
+                engine.validate({},'output.mp4',2,expected_model='Real-ESRGAN')
+
     def test_upscale_preserves_input_deinterlacing_lineage_without_sidecars(self):
         from vhs_studio.media import engine
         import sqlite3
@@ -136,12 +169,13 @@ class LocalJobs(unittest.TestCase):
         output=self.base/'output';output.mkdir()
         logdir=output/'_Administration'/'VHS-Studio';logdir.mkdir(parents=True)
         cfg=dict(source=str(self.base),output=str(output),archive=False,replace=False,
-                 deinterlace=False,method='BWDIF',upscale=True,ocr=False,output_profile='compatible')
+                 deinterlace=False,method='BWDIF',upscale=True,upscale_model='OpenProteus',ocr=False,output_profile='compatible')
         job=dict(path=str(source),input=str(source),relative=source.name,replace=False,action='OpenProteus')
         info=dict(seconds=1,interlaced=False,video=dict(width=720,height=576),
                   format=dict(tags=dict(vhs_studio=json.dumps(dict(processing=dict(deinterlacing='QTGMC'))))))
         captured=[]
-        def upscale(source,target,info,profile=None,metadata=None):
+        def upscale(source,target,info,profile=None,metadata=None,*,upscale_model):
+            self.assertEqual(upscale_model,'OpenProteus')
             captured.append(metadata);target.write_bytes(b'encoded fixture containing provenance')
         with sqlite3.connect(':memory:') as db:
             db.execute('CREATE TABLE runs(id,input,output,finished,details)')
@@ -151,6 +185,8 @@ class LocalJobs(unittest.TestCase):
             details=json.loads(db.execute('SELECT details FROM runs').fetchone()[0])
         self.assertEqual(captured[0]['processing']['deinterlacing'],'QTGMC')
         self.assertTrue(captured[0]['processing']['upscale'])
+        self.assertEqual(captured[0]['processing']['upscale_model'],'OpenProteus')
+        self.assertEqual(target.name,'Tape - OpenProteus.mp4')
         self.assertEqual(details['files'][0]['sha256'],engine.sha(target))
         self.assertEqual(list(output.rglob('*.vhs.json')),[])
 

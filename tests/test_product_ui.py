@@ -178,6 +178,45 @@ class ProductUiTests(unittest.TestCase):
             finally:
                 dispose(root)
 
+    def test_model_selection_updates_plan_preview_and_saved_settings(self):
+        from vhs_studio.ui.preview_ui import PreviewDialog
+        with patch.object(app.preferences, 'load', return_value={}), patch.object(app.preferences, 'save'), \
+             patch('vhs_studio.automation.register_instance'), patch.object(app.Studio, 'start_update_check'), \
+             patch.object(app.Studio, 'focus_force'), tempfile.TemporaryDirectory() as directory:
+            studio = app.Studio()
+            try:
+                studio.source.insert(0, directory)
+                studio.output.insert(0, str(Path(directory)/'out'))
+                menu = studio.upscale_model
+                self.assertEqual(menu.get(), 'Real-ESRGAN')
+                self.assertEqual(menu.cget('state'), 'disabled')
+                studio.upscale.toggle()
+                self.assertEqual(menu.cget('state'), 'normal')
+                preview = SimpleNamespace(config_snapshot=studio.config())
+                self.assertIn('Real-ESRGAN 2×', PreviewDialog.method_text(preview))
+                studio.plan = [dict(name='test')]
+                studio.geometry('980x620')
+                studio.update()
+                menu._canvas.focus_set()
+                studio.update()
+                canvas = studio.body._parent_canvas
+                hint = studio.upscale_hint
+                self.assertGreaterEqual(studio.upscale.winfo_rooty(), canvas.winfo_rooty())
+                self.assertLessEqual(hint.winfo_rooty()+hint.winfo_height(), canvas.winfo_rooty()+canvas.winfo_height())
+                menu._canvas.event_generate('<Down>')
+                self.assertFalse(studio.plan)
+                self.assertEqual(studio.config()['upscale_model'], 'OpenProteus')
+                saved = studio.settings_snapshot()
+                menu.set('Real-ESRGAN')
+                studio.restore_settings(saved)
+                studio.switch_language('en')
+                self.assertEqual(menu.get(), 'OpenProteus')
+                self.assertIn('OpenProteus 2×', PreviewDialog.method_text(preview, studio.config()))
+                studio.restore_settings(dict(saved, upscale_model='unknown'))
+                self.assertEqual(menu.get(), 'Real-ESRGAN')
+            finally:
+                dispose(studio)
+
     def test_small_visible_window_keeps_footer_and_horizontal_controls_reachable(self):
         with patch.object(app.preferences, 'load', return_value={}), \
              patch.object(app.preferences, 'save'), patch('vhs_studio.automation.register_instance'), \
@@ -200,7 +239,7 @@ class ProductUiTests(unittest.TestCase):
                 studio.update()
                 self.assertEqual((studio.winfo_width(), studio.winfo_height()), (980, 620))
                 left, top = studio.winfo_rootx(), studio.winfo_rooty()
-                for name in ('source', 'output', 'deint', 'upscale', 'ocr', 'preview_button',
+                for name in ('source', 'output', 'deint', 'upscale', 'upscale_model', 'ocr', 'preview_button',
                              'plan_button', 'output_profile', 'ocr_options_button', 'settings_button'):
                     widget = getattr(studio, name)
                     self.assertGreaterEqual(widget.winfo_rootx(), left, name)

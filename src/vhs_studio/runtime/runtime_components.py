@@ -14,6 +14,7 @@ import zipfile
 import uuid
 
 from vhs_studio.paths import resource_root
+from vhs_studio.media.models import MODELS, model_name
 ROOT=resource_root()
 EXE_DIR=Path(os.environ['VHS_STUDIO_EXE']).resolve().parent if os.environ.get('VHS_STUDIO_BOOTSTRAP')=='1' and os.environ.get('VHS_STUDIO_EXE') else (Path(sys.executable).parent if getattr(sys,'frozen',False) else ROOT)
 _ready={}
@@ -87,6 +88,12 @@ def unpack_verified(archive, target, pack):
     """Extract only declared files, with bounded sizes and no path traversal."""
     if digest(archive)!=pack['sha256']:
         raise ValueError('Component archive checksum mismatch')
+    if pack.get('format')=='file':
+        dest=Path(target)/safe_relative(pack['destination'])
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        with archive.open('rb') as source, dest.open('xb') as sink:
+            shutil.copyfileobj(source,sink)
+        return
     if pack.get('format')=='tar.gz':
         members=pack['members']
         with tarfile.open(archive,'r:gz') as source:
@@ -227,7 +234,7 @@ def prepare(config, progress=None):
         ensure('qtgmc',progress)
         activate_qtgmc()
     if config.get('upscale'):
-        ensure('openproteus',progress)
+        ensure(MODELS[model_name(config)][0],progress)
 
 def status():
     data=manifest()

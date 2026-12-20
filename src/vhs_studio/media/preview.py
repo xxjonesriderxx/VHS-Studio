@@ -4,7 +4,8 @@ from fractions import Fraction
 import json
 import math
 from pathlib import Path
-import re
+from vhs_studio.media.archive_pass import document, existing_upscale
+from vhs_studio.media.models import is_processed, is_upscaled, model_name
 import shutil
 import subprocess
 import sys
@@ -17,8 +18,8 @@ def preview_options(config, job):
     cfg = dict(config)
     stem = Path(job['path']).stem
     cfg['replace'] = bool(job.get('replace'))
-    cfg['deinterlace'] = cfg['replace'] or bool(cfg.get('deinterlace') and not re.search(r' - (Deinterlaced|OpenProteus)', stem))
-    cfg['upscale'] = bool(cfg.get('upscale') and 'OpenProteus' not in stem)
+    cfg['deinterlace'] = cfg['replace'] or bool(cfg.get('deinterlace') and not is_processed(stem, job))
+    cfg['upscale'] = bool(cfg.get('upscale') and not is_upscaled(stem, job))
     if not (cfg['deinterlace'] or cfg['upscale']):
         raise ValueError('No restoration step is planned for this file; choose a source recording or a different operation.')
     return cfg
@@ -99,6 +100,8 @@ def render(request, directory):
     engine.POLICY = WorkPolicy(cfg,directory)
     engine.refresh_policy()
     original_info = engine.probe(source)
+    if existing_upscale(original_info) or is_upscaled(source.stem):
+        raise ValueError('Video already upscaled. Choose the original recording.')
     start, duration = sample_window(original_info['seconds'], request['start'], request['duration'])
     sample = directory/'source.mkv'
     order = original_info['video'].get('field_order', 'unknown')
@@ -111,10 +114,13 @@ def render(request, directory):
     info['interlaced'] = original_info['interlaced']
     info['video']['field_order'] = order
     current = sample
+    applied = engine.deinterlacing_method(original_info)
     profile = cfg.get('output_profile', 'restoration')
     if cfg.get('deinterlace') or cfg.get('replace'):
         target = directory/'deinterlaced.mp4'
         method = 'QTGMC' if cfg.get('replace') else cfg.get('method', 'QTGMC')
+        if info['interlaced']:
+            applied = method
         if info['interlaced'] and method == 'QTGMC':
             engine.qtgmc(sample, target, info, profile=profile)
         else:
@@ -129,8 +135,10 @@ def render(request, directory):
             raise ValueError('Enable deinterlacing before upscaling an interlaced recording.')
         target = directory/'upscaled.mp4'
         current_info = engine.probe(current)
-        engine.upscale(current, target, current_info, profile=profile)
-        engine.validate(current_info, target, 2)
+        model = model_name(cfg)
+        metadata = document(current, engine.sha(current), target, current_info, dict(cfg, method=applied), model)
+        engine.upscale(current, target, current_info, profile=profile, metadata=metadata, upscale_model=model)
+        engine.validate(current_info, target, 2, expected_model=model)
         current = target
     result_info = engine.probe(current)
     fps = Fraction(result_info['video']['avg_frame_rate'])

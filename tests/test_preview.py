@@ -33,8 +33,9 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(cfg['replace'])
         replacement = preview.preview_options(config, dict(path='Tape - Deinterlaced.mp4', replace=True))
         self.assertTrue(replacement['deinterlace'])
-        with self.assertRaises(ValueError):
-            preview.preview_options(config, dict(path='Tape - OpenProteus.mp4', replace=False))
+        for model in ('OpenProteus', 'Real-ESRGAN'):
+            with self.assertRaises(ValueError):
+                preview.preview_options(config, dict(path=f'Tape - {model}.mp4', replace=False))
 
     def test_window_is_bounded_and_rejects_invalid_times(self):
         self.assertEqual(preview.sample_window(12, 7, 20), (7, 5))

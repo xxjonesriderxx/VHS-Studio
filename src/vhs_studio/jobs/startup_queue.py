@@ -32,6 +32,7 @@ def index_previous_outputs(db, cfg, profile, check, write_guard):
             continue
         if not isinstance(saved,dict) or saved.get('scan_only'):
             continue
+        saved.setdefault('upscale_model', 'OpenProteus')  # History before model selection.
         jobs,snapshots=saved.get('jobs'),saved.get('_source_identities')
         if not isinstance(jobs,list) or not isinstance(snapshots,dict) or not snapshots:
             continue

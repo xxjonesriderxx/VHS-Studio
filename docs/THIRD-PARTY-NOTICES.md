@@ -37,6 +37,7 @@ libraries and model weights retain their terms. No endorsement is implied.
 | upscale-ncnn-py 1.2.0 | https://github.com/TNTwise/Universal-NCNN-upscaler-python/releases/tag/2024-08-21 | Original wheel includes GPLv3; BSD metadata conflicts. Downloaded directly, not embedded in the launcher; do not assume a BSD redistribution grant. |
 | dfttest2 Python package and CPU plugin | https://pypi.org/project/dfttest2/11.1.1/ | Actual included license is GPLv3; CPU package metadata differs. Corresponding source and compatibility review required. |
 | BestSource native plugin | https://github.com/vapoursynth/bestsource/tree/R23 | MIT wrapper includes a separate static GPLv3-or-later FFmpeg build and dependencies; wrapper license does not cover the whole DLL. |
+| Real-ESRGAN x2plus | [Upstream](https://github.com/xinntao/Real-ESRGAN) · [NCNN conversion by Hibernake](https://huggingface.co/Hibernake/RealESRGAN_x2plus/tree/e4d3c86d2306d6d045d78c3a786af3accd9f798f) | BSD-3-Clause · downloaded on first use |
 | OpenProteus Compact | SiroSky; https://github.com/Sirosky/Upscale-Hub/releases/tag/OpenProteus | CC BY-NC 4.0; noncommercial restriction |
 | OpenProteus NCNN conversion | https://github.com/TNTwise/real-video-enhancer-models/releases/tag/models | Same model rights remain applicable; format conversion does not relicense the weights |
 

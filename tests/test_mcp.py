@@ -59,6 +59,9 @@ class MCPTools(unittest.TestCase):
             self.assertEqual(tool.parameters['type'],'object')
             self.assertTrue(tool.description)
             json.dumps(tool.parameters)
+        models=options['options_schema']['properties']['upscale_model']
+        self.assertEqual(models['default'],'Real-ESRGAN')
+        self.assertIn('OpenProteus',models['enum'])
         profiles=options['options_schema']['properties']['output_profile']
         self.assertEqual(profiles['default'],'restoration')
         self.assertEqual(profiles['enum'],['av1','restoration','compatible'])
@@ -165,6 +168,20 @@ class MCPTools(unittest.TestCase):
             configure.assert_called_once_with(cfg,enabled=True)
             self.call('configure_autostart',enabled=False)
             configure.assert_called_with(enabled=False)
+
+    def test_old_scan_keeps_openproteus_for_preview_and_export(self):
+        scan_id,cfg=self.scan()
+        cfg['upscale']=True
+        with patch.object(mcp_server.subprocess,'Popen',return_value=SimpleNamespace(pid=12345)), \
+             patch('psutil.Process',return_value=SimpleNamespace(create_time=lambda:5)):
+            for expected in ('OpenProteus','Real-ESRGAN'):
+                if expected=='Real-ESRGAN':
+                    cfg['upscale_model']=expected
+                (mcp_server.JOBS/scan_id/'config.json').write_text(json.dumps(cfg),encoding='utf8')
+                for tool in ('start_preview','start_processing'):
+                    result=self.call(tool,scan_id=scan_id)
+                    request=json.loads((mcp_server.JOBS/result['id']/'config.json').read_text('utf8'))
+                    self.assertEqual(request.get('config',request)['upscale_model'],expected)
 
     def test_preview_uses_private_worker_and_cleanup_cannot_delete_sources(self):
         scan_id,cfg=self.scan()

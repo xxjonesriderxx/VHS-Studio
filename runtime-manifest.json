@@ -6,7 +6,10 @@
     "github.com",
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
-    "files.pythonhosted.org"
+    "files.pythonhosted.org",
+    "huggingface.co",
+    "us.aws.cdn.hf.co",
+    "cas-bridge.xethub.hf.co"
   ],
   "packs": {
     "media": {
@@ -696,6 +699,36 @@
       },
       "size": 1123490,
       "sha256": "232689f6d0ee986f90630bd13d9df18271165a30b5c8a09109451ffe3dbf985d"
+    },
+    "realesrgan": {
+      "archives": [
+        {
+          "url": "https://huggingface.co/Hibernake/RealESRGAN_x2plus/resolve/e4d3c86d2306d6d045d78c3a786af3accd9f798f/realesrgan-plus-x2.param",
+          "format": "file",
+          "destination": "model/realesrgan-plus-x2.param",
+          "size": 101744,
+          "sha256": "ee2ef67e5119b93a34fef76845b39d775365193211ca0d248def66b15a9467b4"
+        },
+        {
+          "url": "https://huggingface.co/Hibernake/RealESRGAN_x2plus/resolve/e4d3c86d2306d6d045d78c3a786af3accd9f798f/realesrgan-plus-x2.bin",
+          "format": "file",
+          "destination": "model/realesrgan-plus-x2.bin",
+          "size": 33434888,
+          "sha256": "c41bd2471afb65516115cdcb21e3af24d9322c149c0fc11483ee8952aabf6d11"
+        }
+      ],
+      "files": {
+        "model/realesrgan-plus-x2.param": {
+          "size": 101744,
+          "sha256": "ee2ef67e5119b93a34fef76845b39d775365193211ca0d248def66b15a9467b4"
+        },
+        "model/realesrgan-plus-x2.bin": {
+          "size": 33434888,
+          "sha256": "c41bd2471afb65516115cdcb21e3af24d9322c149c0fc11483ee8952aabf6d11"
+        }
+      },
+      "size": 33536632,
+      "sha256": "4c6ee72427c54b8ca3185c7b8cf7b04ebc193b454936c32c5285c268add1ec6c"
     }
   }
 }

@@ -1,13 +1,10 @@
 """Readable, read-only plans derived from the existing publication rules."""
 from pathlib import Path
-import re
 import shutil
 from urllib.parse import urlsplit
 from vhs_studio.i18n import translate
 from vhs_studio.data import archive_layout
-
-
-STAGE = re.compile(r' - (Original|Deinterlaced(?: QTGMC| BWDIF)?|OpenProteus)$', re.I)
+from vhs_studio.media.models import MODELS, STAGE, is_processed, is_upscaled, model_name
 
 
 def planned_transfers(cfg, job):
@@ -16,10 +13,11 @@ def planned_transfers(cfg, job):
     relative = Path(job['relative'])
     stem = STAGE.sub('', path.stem)
     rendered = []
-    if job.get('replace') or cfg.get('deinterlace') and not re.search(r' - (Deinterlaced|OpenProteus)', path.stem):
+    if job.get('replace') or cfg.get('deinterlace') and not is_processed(path.stem, job):
         rendered.append(('Deinterlaced', stem+' - Deinterlaced.mp4'))
-    if cfg.get('upscale') and 'OpenProteus' not in path.stem:
-        rendered.append(('OpenProteus', stem+' - OpenProteus.mp4'))
+    if cfg.get('upscale') and not is_upscaled(path.stem, job):
+        model = model_name(cfg)
+        rendered.append((model, f'{stem} - {model}.mp4'))
     transfers = []
     for index, (stage, name) in enumerate(rendered):
         top = index == len(rendered)-1
@@ -50,8 +48,9 @@ def components_text(language='de', cfg=None):
     if cfg and (cfg.get('replace') or cfg.get('deinterlace') and cfg.get('method') == 'QTGMC'):
         needed.add('qtgmc')
     if cfg and cfg.get('upscale'):
-        needed.add('openproteus')
+        needed.add(MODELS[model_name(cfg)][0])
     lines = [(translate(language, 'preflight.components_on_this_computer')), '']
+    labels = {pack: model for model, (pack, _) in MODELS.items()}
     for pack in state.get('packs', []):
         name = pack['name']
         status = (translate(language, 'preflight.available')) if pack['present'] else (translate(language, 'preflight.not_downloaded'))
@@ -60,7 +59,7 @@ def components_text(language='de', cfg=None):
         spec = manifest.get('packs', {}).get(name, {})
         archives = spec.get('archives', [spec])
         hosts = sorted({urlsplit(item.get('url', '')).hostname or '' for item in archives})
-        lines += [f'{name} · {status} · {selected}', f'  {size:.1f} MiB · '+', '.join(x for x in hosts if x)]
+        lines += [f'{labels.get(name, name)} · {status} · {selected}', f'  {size:.1f} MiB · '+', '.join(x for x in hosts if x)]
         if name == 'openproteus':
             lines.append('  OpenProteus: CC BY-NC 4.0 · '+(translate(language, 'preflight.noncommercial_only_vulkan_gpu_required')))
     if not state.get('packs'):

@@ -18,6 +18,8 @@ from itertools import chain
 from vhs_studio.i18n import translate
 from vhs_studio.runtime import runtime_components as runtime
 from vhs_studio.data import archive_layout
+from vhs_studio.media.archive_pass import document, existing_upscale, read_document
+from vhs_studio.media.models import MODELS, STAGE, is_processed, is_upscaled, model_name
 
 from vhs_studio.paths import resource_root
 ROOT = resource_root()
@@ -26,7 +28,6 @@ FFPROBE = runtime.asset('media','bin/ffprobe.exe')
 EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".mpg", ".mpeg", ".vob", ".mts", ".m2ts", ".dv"}
 EXCLUDED = archive_layout.EXCLUDED | {"_Autostart-Transfer", "$RECYCLE.BIN", "System Volume Information"}
 EXCLUDED_FOLDERS = {name.casefold() for name in EXCLUDED}
-STAGE = re.compile(r" - (Original|Deinterlaced(?: QTGMC| BWDIF)?|OpenProteus)$", re.I)
 EVENTS = None
 JOB_EVENTS = None
 STOP_FILE = None
@@ -118,13 +119,9 @@ def sha(path):
 
 def deinterlacing_method(info):
     tags={str(key).casefold():value for key,value in info.get('format',{}).get('tags',{}).items()}
-    try:
-        data=json.loads(tags.get('vhs_studio',''))
-        method=data.get('processing',{}).get('deinterlacing') if isinstance(data,dict) else None
-        if isinstance(method,str) and method.upper() in ('QTGMC','BWDIF'):
-            return method.upper()
-    except (ValueError,TypeError,AttributeError):
-        pass
+    method=read_document(info).get('processing',{}).get('deinterlacing')
+    if isinstance(method,str) and method.upper() in ('QTGMC','BWDIF'):
+        return method.upper()
     comment=str(tags.get('comment',''))
     for method in ('QTGMC','BWDIF'):
         if re.search(r'\b'+method+r'\b',comment,re.I):return method
@@ -181,25 +178,27 @@ def check_startup_output(cfg, path):
 def inspect_recording(cfg, source, path, probe_video):
     """Apply the same per-video rules for manual scans and the login queue."""
     relative = path.relative_to(source)
-    processed = bool(re.search(r" - (Deinterlaced|OpenProteus)", path.stem))
     info = probe_video(path)
+    existing = existing_upscale(info)
+    upscaled = bool(existing) or is_upscaled(path.stem)
+    processed = upscaled or is_processed(path.stem)
     actions, actual, replacement = [], path, False
-    if cfg["replace"] and " - Deinterlaced" in path.stem and deinterlacing_method(info) != 'QTGMC':
+    if not upscaled and cfg["replace"] and " - Deinterlaced" in path.stem and deinterlacing_method(info) != 'QTGMC':
         old = archive_layout.original(source, relative, STAGE.sub('',path.stem))
         if old and probe_video(old)["interlaced"]:
             actual, replacement = old, True
             actions.append("QTGMC-Austausch")
     if cfg["deinterlace"] and not processed:
         actions.append("Deinterlacing" if info["interlaced"] else "MP4 erstellen")
-    if cfg["upscale"] and "OpenProteus" not in path.stem:
+    if cfg["upscale"] and not upscaled:
         if info["interlaced"] and not actions:
             raise ValueError("Vor dem Upscaling Deinterlacing aktivieren.")
-        actions.append("OpenProteus 2×")
+        actions.append(f"{model_name(cfg)} 2×")
     if cfg["ocr"]:
         actions.append("Datums-OCR")
     if actions:
         return dict(path=str(path), input=str(actual), relative=str(relative), name=path.name,
-                    seconds=info["seconds"], action=" → ".join(actions), replace=replacement)
+                    seconds=info["seconds"], action=" → ".join(actions), replace=replacement, existing_upscale=existing)
 
 
 def discover(cfg):
@@ -308,17 +307,22 @@ def qtgmc(source, target, info, profile=None, metadata=None):
                     proc.wait()
                 raise
 
-def upscale(source, target, info, profile=None, metadata=None):
+def upscale(source, target, info, profile=None, *, metadata, upscale_model):
     from vhs_studio.media.inference_backend import load
+    if existing_upscale(info):
+        raise ValueError("Video already upscaled. Choose the original recording.")
+    if not metadata or metadata['processing'].get('upscale_model') != upscale_model:
+        raise ValueError("Upscale metadata must match the selected model.")
     wrapped=load()
     video = info["video"]
     sar = Fraction(video.get("sample_aspect_ratio", "1:1").replace(":", "/"))
     width, height = round(video["width"] * sar / 2) * 2, video["height"]
     fps = Fraction(video["avg_frame_rate"])
-    model = runtime.asset('openproteus','model/2x_OpenProteus_Compact_i2_70K')
+    model = runtime.asset(*MODELS[upscale_model])
     net = wrapped.UPSCALEWrapped(0, False, 2)
     net.set_parameters(128, 2)
-    net.load(str(model)+".param", str(model)+".bin")
+    if net.load(str(model)+".param", str(model)+".bin"):
+        raise RuntimeError(f"{upscale_model}: NCNN could not load the model.")
     decoder_args = [str(FFMPEG), "-v", "error", "-i", str(source), "-map", "0:v", "-vf", f"scale={width}:{height},setsar=1",
                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
     encoder_args = [str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-f", "rawvideo", "-pixel_format", "rgb24",
@@ -339,11 +343,12 @@ def upscale(source, target, info, profile=None, metadata=None):
                             raise ValueError("Unvollständiges Videobild.")
                         incoming = wrapped.UPSCALEImage(data,width,height,3)
                         outgoing = wrapped.UPSCALEImage(bytes(size*4),width*2,height*2,3)
-                        net.process(incoming,outgoing)
+                        if net.process(incoming,outgoing):
+                            raise RuntimeError(f"{upscale_model}: NCNN failed on frame {count + 1}.")
                         enc.stdin.write(outgoing.get_data())
                         count += 1
                         if count % 10 == 0:
-                            emit("progress",progress=min(1,count/float(fps)/info["seconds"]),label="OpenProteus · Details aufarbeiten")
+                            emit("progress",progress=min(1,count/float(fps)/info["seconds"]),label=f"{upscale_model} · Details aufarbeiten")
                     enc.stdin.close()
                     if dec.wait() or enc.wait():
                         err.seek(0); decerr.seek(0)
@@ -354,8 +359,14 @@ def upscale(source, target, info, profile=None, metadata=None):
                             proc.kill()
                             proc.wait()
 
-def validate(info, target, factor=1):
+def validate(info, target, factor=1, *, expected_model=None):
     out = probe(target)
+    if expected_model:
+        processing = read_document(out).get('processing', {})
+        if (processing.get('upscale') is not True or processing.get('upscale_model') != expected_model
+                or processing.get('upscale_model_id') != Path(MODELS[expected_model][1]).name
+                or processing.get('upscale_factor') != 2):
+            raise ValueError("Missing or incorrect upscale metadata. Output was not published.")
     if abs(out["seconds"]-info["seconds"]) > max(.6, info["seconds"]*.001):
         raise ValueError("Ausgabe und Quelle haben unterschiedliche Längen.")
     if factor == 1 and (out["video"]["width"],out["video"]["height"]) != (info["video"]["width"],info["video"]["height"]):
@@ -479,13 +490,18 @@ def process_job(cfg,job,logdir,db):
     stem = STAGE.sub("",path.stem)
     profile = cfg.get("output_profile", "restoration")
     encode_options(profile=profile)  # Validate before rendering or moving anything.
-    deint = job["replace"] or (cfg["deinterlace"] and not re.search(r" - (Deinterlaced|OpenProteus)",path.stem))
-    source_hash=sha(actual) if deint or cfg['upscale'] and 'OpenProteus' not in path.stem else None
-    from vhs_studio.media.archive_pass import document
+    upscaled = existing_upscale(info) or is_upscaled(path.stem, job)
+    if job["replace"] and (upscaled or existing_upscale(probe(path))):
+        raise ValueError("Video already upscaled. Scan the folder again.")
+    deint = job["replace"] or (cfg["deinterlace"] and not upscaled and not is_processed(path.stem))
+    model = model_name(cfg) if cfg['upscale'] and not upscaled else None
+    if upscaled and not cfg['ocr']:
+        raise ValueError("Video already upscaled. Scan the folder again.")
+    source_hash=sha(actual) if deint or model else None
     def provenance(target,stage):
         method=('QTGMC' if job['replace'] else cfg['method']) if deint and info['interlaced'] else deinterlacing_method(info)
-        selected=dict(cfg,deinterlace=bool(deint),replace=bool(job['replace']),method=method,upscale=stage=='OpenProteus')
-        name=path.name if cfg['archive'] and job['replace'] and stage=='Deinterlaced' and not (cfg['upscale'] and 'OpenProteus' not in path.stem) else target.name
+        selected=dict(cfg,deinterlace=bool(deint),replace=bool(job['replace']),method=method,upscale=stage==model)
+        name=path.name if cfg['archive'] and job['replace'] and stage=='Deinterlaced' and not model else target.name
         return document(actual.name,source_hash,name,info,selected,stage)
     with tempfile.TemporaryDirectory(prefix=".vhs-",dir=output) as directory:
         tmp, current, rendered = Path(directory),actual,[]
@@ -502,12 +518,12 @@ def process_job(cfg,job,logdir,db):
             validate(info,target)
             rendered.append(("Deinterlaced",target))
             current = target
-        if cfg["upscale"] and "OpenProteus" not in path.stem:
-            target = tmp/(stem+" - OpenProteus.mp4")
+        if model:
+            target = tmp/f"{stem} - {model}.mp4"
             current_info = probe(current)
-            upscale(current,target,current_info,profile,metadata=provenance(target,'OpenProteus'))
-            validate(current_info,target,2)
-            rendered.append(("OpenProteus",target))
+            upscale(current,target,current_info,profile,metadata=provenance(target,model),upscale_model=model)
+            validate(current_info,target,2,expected_model=model)
+            rendered.append((model,target))
             current = target
         if rendered:
             transfers=[]

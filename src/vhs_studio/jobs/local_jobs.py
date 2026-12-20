@@ -246,6 +246,8 @@ def resume_config(job_id):
     if state["running"] or ending.get("event") != "paused":
         raise ValueError("Only a stopped, paused job can be resumed.")
     cfg = json.loads((location(job_id) / "config.json").read_text("utf8"))
+    if cfg.get('upscale'):
+        cfg.setdefault('upscale_model', 'OpenProteus')  # Legacy paused jobs had no model field.
     from vhs_studio.jobs.work_policy import normalize_mode
     policy=preferences.read_json(Path(state.get('control_folder',location(job_id)))/'policy.json')
     if 'mode' in policy:

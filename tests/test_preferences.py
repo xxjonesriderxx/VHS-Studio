@@ -33,6 +33,13 @@ class CompletionReceipts(unittest.TestCase):
             notifications=False,language='de',output_profile='restoration')
         self.job=self.make_job('fixture')
 
+    def test_model_affects_receipts_only_when_upscaling(self):
+        for key in (lambda cfg: preferences.completion_key(cfg,self.job), preferences.startup_profile_key):
+            cfg=dict(self.cfg,upscale=True)
+            self.assertEqual(key(self.cfg), key(dict(self.cfg,upscale_model='OpenProteus')))
+            self.assertEqual(key(cfg), key(dict(cfg,upscale_model='Real-ESRGAN')))
+            self.assertNotEqual(key(cfg), key(dict(cfg,upscale_model='OpenProteus')))
+
     def test_german_windows_display_languages_and_english_fallback(self):
         for language_id,expected in ((0x0407,'de'),(0x0c07,'de'),(0x0807,'de'),
                                      (0x1407,'de'),(0x1007,'de'),(0x0409,'en'),(0x040c,'en'),(0,'en')):
@@ -102,7 +109,7 @@ class CompletionReceipts(unittest.TestCase):
     def legacy(self,cfg=None,with_history=False,limit=None):
         cfg=dict(cfg or self.cfg)
         if limit is not None:cfg['limit']=limit
-        outputs=self.outputs(cfg)
+        outputs=self.outputs({'upscale_model':'OpenProteus', **cfg})
         preferences.write_json(self.state/'autostart-completed.json',{
             self.old_key(cfg,self.job):dict(outputs=[preferences.file_identity(path) for path in outputs])})
         if with_history:
@@ -319,6 +326,15 @@ class CompletionReceipts(unittest.TestCase):
         preferences.write_json(self.state/'autostart-completed.json',{
             self.old_key(self.cfg,other):dict(outputs=[])})
         self.assertFalse(preferences.is_complete(self.cfg,other))
+
+    def test_legacy_upscale_receipts_are_openproteus_only(self):
+        old=dict(self.cfg,upscale=True)
+        self.legacy(old,with_history=True)
+        changed=dict(old,cpu_mode='full')
+        self.assertFalse(preferences.is_complete(old,self.job))
+        self.assertFalse(preferences.is_complete(dict(changed,upscale_model='Real-ESRGAN'),self.job))
+        self.assertTrue(preferences.is_complete(dict(changed,upscale_model='OpenProteus'),self.job))
+        self.assertFalse(preferences.is_complete(old,self.job))
 
     def test_history_verifies_legacy_policy_migration(self):
         old=dict(self.cfg,cpu_mode='background',gentle=False)

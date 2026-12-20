@@ -6,7 +6,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
-import re
+from vhs_studio.media.models import is_processed, is_upscaled, model_name
 import subprocess
 import sys
 import time
@@ -68,6 +68,8 @@ def configure_startup(config=None, enabled=True, link_path=None):
     if not config:
         raise ValueError('No restoration configuration')
     config={k:v for k,v in config.items() if k not in ('jobs','scan_only')}
+    if config.get('upscale'):
+        config['upscale_model'] = model_name(config)
     write_json(profile, dict(enabled=True, config=config))
     import win32com.client
     shell=win32com.client.Dispatch('WScript.Shell')
@@ -94,12 +96,15 @@ def file_identity(path):
 def _processing_identity(cfg, job):
     """Only choices that affect this recording's output belong in its identity."""
     stem=Path(job['path']).stem
-    deinterlace=bool(job.get('replace',False)) or bool(cfg.get('deinterlace',True) and not re.search(r' - (Deinterlaced|OpenProteus)',stem))
-    upscale=bool(cfg.get('upscale',False) and 'OpenProteus' not in stem)
+    deinterlace=bool(job.get('replace',False)) or bool(cfg.get('deinterlace',True) and not is_processed(stem, job))
+    upscale=bool(cfg.get('upscale',False) and not is_upscaled(stem, job))
     result=dict(source=str(Path(cfg['source']).resolve()), output=str(Path(cfg['output']).resolve()),
         relative=str(Path(job.get('relative', Path(job['path']).name))),
         archive=bool(cfg.get('archive',False)), deinterlace=deinterlace,
         replace=bool(job.get('replace',False)), upscale=upscale, ocr=bool(cfg.get('ocr',False)))
+    # Legacy receipts without a model always describe OpenProteus.
+    if upscale and (model := model_name(cfg)) != 'OpenProteus':
+        result['upscale_model'] = model
     if deinterlace or upscale:
         result['output_profile']=cfg.get('output_profile','restoration')
     if result['deinterlace'] or result['replace']:
@@ -138,6 +143,8 @@ def startup_profile_key(cfg):
     profile.update(archive=bool(cfg.get('archive')), recursive=cfg.get('recursive', True),
                    deinterlace=cfg.get('deinterlace', True), replace=bool(cfg.get('replace')),
                    upscale=bool(cfg.get('upscale')), ocr=bool(cfg.get('ocr')))
+    if profile['upscale'] and (model := model_name(cfg)) != 'OpenProteus':
+        profile['upscale_model'] = model
     if profile['deinterlace']:
         profile['method'] = cfg.get('method', 'QTGMC')
     if profile['deinterlace'] or profile['replace'] or profile['upscale']:
@@ -322,7 +329,11 @@ def _legacy_variants(saved, current):
 
 def _legacy_match(cfg, job, ledger):
     """Never infer completion from an output filename alone."""
-    for candidate in (completion_key(cfg,job),_legacy_key(cfg,job)):
+    current = _processing_identity(cfg,job)
+    candidates = [completion_key(cfg,job)]
+    if 'upscale_model' not in current:  # Pre-selection hashes can only cover OpenProteus or no upscale.
+        candidates.append(_legacy_key({k:v for k,v in cfg.items() if k != 'upscale_model'},job))
+    for candidate in candidates:
         old=ledger.get(candidate)
         if isinstance(old,dict) and _current_outputs(old.get('outputs')):
             return old['outputs']
@@ -335,9 +346,10 @@ def _legacy_match(cfg, job, ledger):
         if not isinstance(snapshots,dict) or any(snapshots.get(path)!=identity for path,identity in expected.items()):
             continue
         try:
+            historical = {'upscale_model':'OpenProteus', **saved}
             matches=[(index,old_job) for index,old_job in enumerate(saved.get('jobs',[]))
                 if all(str(Path(old_job[key]).resolve())==str(Path(job[key]).resolve()) for key in ('input','path'))
-                and _processing_identity(saved,old_job)==_processing_identity(cfg,job)]
+                and _processing_identity(historical,old_job)==current]
             if not matches:
                 continue
             from vhs_studio.jobs.local_jobs import events
@@ -429,6 +441,8 @@ def run_startup(*, show_tray=False):
 
             options={key:value for key,value in cfg.items()
                      if key not in ('source','output','gentle','origin','startup','jobs','scan_only') and not key.startswith('_')}
+            if options.get('upscale'):
+                options.setdefault('upscale_model', 'OpenProteus')  # Saved before model selection.
             options.setdefault('limit', 2)
             cfg=scan_config(cfg['source'], cfg['output'], options)
             cfg.update(startup=True, startup_queue=True, scan_only=False, jobs=[])

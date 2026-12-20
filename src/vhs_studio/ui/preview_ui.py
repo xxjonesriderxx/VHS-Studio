@@ -11,6 +11,7 @@ from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
 from vhs_studio.i18n import translate
+from vhs_studio.media.models import model_name
 from vhs_studio.media.preview import PreviewSession, preview_options, sample_window, fit_frame_size
 from vhs_studio.ui.ui_lifecycle import cancel_widget_timers
 
@@ -214,10 +215,10 @@ class PreviewDialog(ctk.CTkToplevel):
     def words(self, key):
         return translate(self.language, key)
 
-    def method_text(self):
-        cfg = self.config_snapshot
+    def method_text(self, cfg=None):
+        cfg = self.config_snapshot if cfg is None else cfg
         method = 'QTGMC' if cfg.get('replace') else cfg.get('method', '') if cfg.get('deinterlace') else ''
-        return ' + '.join(x for x in (method, 'OpenProteus 2×' if cfg.get('upscale') else '') if x)
+        return ' + '.join(x for x in (method, model_name(cfg) + ' 2×' if cfg.get('upscale') else '') if x)
 
     def changed(self, value):
         self.start.delete(0, 'end')
@@ -236,9 +237,7 @@ class PreviewDialog(ctk.CTkToplevel):
             self.session = PreviewSession(job['input'], cfg, start, duration)
             self.offset = 0
             self.result = None
-            self.method_label.configure(text=' + '.join(x for x in (
-                'QTGMC' if job.get('replace') else cfg.get('method', '') if cfg.get('deinterlace') else '',
-                'OpenProteus 2×' if cfg.get('upscale') else '') if x))
+            self.method_label.configure(text=self.method_text(cfg))
             for widget in (self.video, self.start, self.duration, self.render_button, self.play_button, self.pause_button):
                 widget.configure(state='disabled')
             self.cancel_button.configure(state='normal')

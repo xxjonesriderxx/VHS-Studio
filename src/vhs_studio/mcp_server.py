@@ -14,6 +14,7 @@ from typing import Literal
 import uuid
 
 from vhs_studio.app_version import VERSION
+from vhs_studio.media.models import DEFAULT_MODEL, MODELS
 from vhs_studio.i18n import available_languages
 from vhs_studio.jobs import local_jobs
 JOBS=local_jobs.root()
@@ -52,6 +53,7 @@ def options_model():
         output_profile: Literal["av1","restoration","compatible"]="restoration"
         replace: bool=False
         upscale: bool=False
+        upscale_model: Literal[*MODELS]=DEFAULT_MODEL
         ocr: bool=False
         ocr_rate: Literal[0.25,0.5,1.0,2.0,4.0]=1.0
         ocr_profile: dict | None=Field(default=None,description="Null selects the four-corner default. New profiles use version=2 and mode=corners/bands/custom; corners has w/h fractions 0.01..0.5, custom has region x/y/w/h fractions. Format=dmy/mdy/month_name; year_rule=null/century1900/century2000. Explicit legacy version=1 profiles retain their old geometry. Two-digit years require an explicit rule.")
@@ -141,7 +143,7 @@ def create_server():
         return dict(version=VERSION,components=runtime_components.status(),options_schema=Options.model_json_schema(),cpu=dict(physical=psutil.cpu_count(logical=False),logical=psutil.cpu_count()),
                     tools=[dict(name=tool.name,description=tool.description,input_schema=tool.parameters)
                            for tool in mcp._tool_manager.list_tools()],
-                    export_formats=["SQLite","JSON","CSV"],mcp_transport="stdio",notes=["Missing components are obtained directly from their original upstream providers.","OpenProteus 2x requires a Vulkan-capable GPU and has a noncommercial model license.","Background mode lowers CPU and disk priority without a fixed core limit. It does not cap GPU load or VRAM and does not detect games automatically."])
+                    export_formats=["SQLite","JSON","CSV"],mcp_transport="stdio",notes=["Missing components are obtained directly from their original upstream providers.","2x upscaling requires a Vulkan-capable GPU. OpenProteus has a noncommercial model license.","Background mode lowers CPU and disk priority without a fixed core limit. It does not cap GPU load or VRAM and does not detect games automatically."])
 
     def completed_scan(scan_id):
         folder=location(scan_id)
@@ -151,7 +153,10 @@ def create_server():
         plan=next((e for e in reversed(events(folder)) if e.get('event')=='plan'),None)
         if not plan:
             raise ValueError('The scan has not finished.')
-        return json.loads((folder/'config.json').read_text('utf8')),plan
+        cfg=json.loads((folder/'config.json').read_text('utf8'))
+        if cfg.get('upscale'):
+            cfg.setdefault('upscale_model', 'OpenProteus')  # Plans from before model selection.
+        return cfg,plan
 
     def video_path(video):
         from vhs_studio.media.engine import EXTENSIONS
@@ -341,14 +346,9 @@ def create_server():
     @mcp.tool()
     def start_processing(scan_id: str,origin: Literal['manual','autostart']='manual') -> dict:
         """Process a completed scan plan using its selected settings. This writes verified outputs and logs."""
-        folder=location(scan_id)
-        record=json.loads((folder/"job.json").read_text("utf8"))
-        if record["kind"]!="scan":
-            raise ValueError("A scan job ID is required.")
-        plan=next((e for e in reversed(events(folder)) if e["event"]=="plan"),None)
-        if not plan or not plan["jobs"]:
-            raise ValueError("The scan is unfinished or has no matching videos.")
-        cfg=json.loads((folder/"config.json").read_text("utf8"))
+        cfg,plan=completed_scan(scan_id)
+        if not plan.get('jobs'):
+            raise ValueError("The scan has no matching videos.")
         cfg.update(scan_only=False,jobs=plan["jobs"],startup=origin=='autostart')
         return launch(cfg,"processing")
 

@@ -36,6 +36,7 @@ SOURCE_FILES = (
     'src/vhs_studio/media/archive_pass.py',
     'src/vhs_studio/media/engine.py',
     'src/vhs_studio/media/inference_backend.py',
+    'src/vhs_studio/media/models.py',
     'src/vhs_studio/media/preflight.py',
     'src/vhs_studio/media/preview.py',
     'src/vhs_studio/media/qtgmc_limit.py',

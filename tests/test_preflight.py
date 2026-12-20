@@ -22,13 +22,31 @@ class PlanTests(unittest.TestCase):
         self.cfg = dict(source=str(self.source), output=str(self.output), archive=False,
                         deinterlace=True, upscale=True, ocr=False)
         self.job = dict(path=str(self.source/'Tape - Original.mkv'), input=str(self.source/'Tape - Original.mkv'),
-                        relative='Tape - Original.mkv', name='Tape - Original.mkv', seconds=60, action='Deinterlacing → OpenProteus 2×', replace=False)
+                        relative='Tape - Original.mkv', name='Tape - Original.mkv', seconds=60, action='Deinterlacing → Real-ESRGAN 2×', replace=False)
 
     def test_export_does_not_plan_source_moves_or_create_directories(self):
         plan = preflight.planned_transfers(self.cfg, self.job)
         self.assertEqual([x['kind'] for x in plan], ['render', 'render'])
-        self.assertEqual([Path(x['target']).name for x in plan if x['kind']=='render'], ['Tape - Deinterlaced.mp4', 'Tape - OpenProteus.mp4'])
+        self.assertEqual([Path(x['target']).name for x in plan if x['kind']=='render'], ['Tape - Deinterlaced.mp4', 'Tape - Real-ESRGAN.mp4'])
         self.assertFalse(self.output.exists())
+
+    def test_model_selection_skips_either_existing_upscale(self):
+        cfg = dict(self.cfg, upscale_model='OpenProteus')
+        plan = preflight.planned_transfers(cfg, self.job)
+        self.assertEqual(Path(plan[-1]['target']).name, 'Tape - OpenProteus.mp4')
+        for model in ('OpenProteus', 'Real-ESRGAN'):
+            job = dict(self.job, path=f'Tape - {model}.mp4')
+            self.assertEqual(preflight.planned_transfers(cfg, job), [])
+
+    def test_components_identify_the_selected_model(self):
+        from vhs_studio.runtime import runtime_components as runtime
+        state = dict(packs=[dict(name=name, present=False) for name in ('realesrgan', 'openproteus')])
+        with patch.object(runtime, 'status', return_value=state), patch.object(runtime, 'manifest', return_value={}):
+            for model in ('Real-ESRGAN', 'OpenProteus'):
+                text = preflight.components_text('en', dict(self.cfg, upscale_model=model))
+                needed = [line for line in text.splitlines() if 'needed for this selection' in line]
+                self.assertEqual(len(needed), 1)
+                self.assertTrue(needed[0].startswith(model))
 
     def test_archive_keeps_intermediate_and_moves_original(self):
         cfg = dict(self.cfg, archive=True, output=str(self.source))

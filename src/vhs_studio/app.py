@@ -56,6 +56,7 @@ from customtkinter.windows.widgets.core_rendering import DrawEngine
 DrawEngine.preferred_drawing_method='polygon_shapes'
 from vhs_studio.ui.ui_controls import MethodChoice, WorkspaceTabs, SettingsSidebar, SettingsSlider, LanguageMenu
 from vhs_studio.ui.ui_guidance import Guidance
+from vhs_studio.media.models import DEFAULT_MODEL, MODELS
 from vhs_studio.ui.ui_theme import BG, PANEL, EDGE, TEXT, MUTED, ACCENT, SELECTED, install
 install()
 from tkinter import filedialog, messagebox, ttk
@@ -267,8 +268,20 @@ class Studio(ctk.CTk):
         ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=4, column=0, sticky='ew', pady=(0, 20))
         self.upscale = ctk.CTkSwitch(steps, text=self.t('ui.enhance_details'), font=('Inter', 14), command=self.invalidate)
         self.upscale.grid(row=5, column=0, sticky='w')
-        self.label(steps, 'ui.openproteus_double_the_resolution', 12, MUTED).grid(row=6, column=0, sticky='w', pady=(4, 4))
-        self.label(steps, 'ui.requires_a_vulkan_gpu_model_downloads', 12, MUTED, wraplength=272, justify='left').grid(row=7, column=0, sticky='w', pady=(0, 20))
+        self.upscale_model = ctk.CTkOptionMenu(steps, values=list(MODELS), height=36, command=lambda _:self.invalidate())
+        self.upscale_model.set(DEFAULT_MODEL)
+        self.upscale_model.grid(row=6, column=0, sticky='ew', pady=(8, 4))
+        for widget in (self.upscale, self.upscale_model):
+            widget.bind('<FocusIn>', self.ensure_focus_visible)
+            widget.bind('<FocusIn>', lambda _, w=widget: w.configure(text_color=ACCENT))
+            widget.bind('<FocusOut>', lambda _, w=widget: w.configure(text_color=TEXT))
+        self.upscale.bind('<space>', self.upscale.toggle)
+        self.upscale_model.bind('<Return>', self.upscale_model._clicked)
+        self.upscale_model.bind('<space>', self.upscale_model._clicked)
+        self.upscale_model.bind('<Up>', self.change_upscale_model)
+        self.upscale_model.bind('<Down>', self.change_upscale_model)
+        self.upscale_hint = self.label(steps, 'ui.requires_a_vulkan_gpu_model_downloads', 12, MUTED, wraplength=272, justify='left')
+        self.upscale_hint.grid(row=7, column=0, sticky='w', pady=(0, 20))
         ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=8, column=0, sticky='ew', pady=(0, 20))
         self.ocr = ctk.CTkSwitch(steps, text=self.t('ui.read_date_stamps'), font=('Inter', 14), command=self.invalidate)
         self.ocr.grid(row=9, column=0, sticky='w')
@@ -361,7 +374,7 @@ class Studio(ctk.CTk):
         self.tree = ttk.Treeview(queue_tab, columns=('name', 'length', 'action', 'status'), show='headings', style='VHS.Treeview', height=4)
         for key, title, width in [('name', self.t('ui.recording'), 200), ('length', self.t('ui.duration'), 72), ('action', self.t('ui.processing'), 190), ('status', 'Status', 100)]:
             self.tree.heading(key, text=title, anchor='w')
-            self.tree.column(key, width=width, minwidth=65, stretch=key in ('name', 'action'))
+            self.tree.column(key, width=width, minwidth=235 if key == 'action' else 65, stretch=key in ('name', 'action'))
         self.tree.grid(row=0, column=0, sticky='nsew')
         horizontal = ctk.CTkScrollbar(queue_tab, orientation='horizontal', command=self.tree.xview)
         horizontal.grid(row=1, column=0, sticky='ew')
@@ -416,7 +429,7 @@ class Studio(ctk.CTk):
         self.stop_button.grid(row=1, column=1, sticky='e', pady=(5, 0))
         self.pause_button = ctk.CTkButton(buttons, text=self.t('ui.pause_after_this_video'), width=160, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
         self.pause_button.grid(row=1, column=0, sticky='w', pady=(5, 0))
-        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.ocr, self.recursive, self.limit, self.scope, self.rate, self.output_profile,self.ocr_options_button]
+        self.options = [self.source, self.output, self.mode, self.source_button, self.output_button, self.deint, self.method, self.replace, self.upscale, self.upscale_model, self.ocr, self.recursive, self.limit, self.scope, self.rate, self.output_profile,self.ocr_options_button]
         self.tooltips = []
         self.tooltips.append(Tooltip(self.source_button, self.t('ui.choose_recordings_folder')))
         self.tooltips.append(Tooltip(self.output_button, self.t('ui.choose_destination_folder')))
@@ -542,6 +555,9 @@ class Studio(ctk.CTk):
             return
         y = widget.winfo_rooty()-canvas.winfo_rooty()
         bottom = y+widget.winfo_height()
+        if widget.master in (self.upscale, self.upscale_model):
+            y = self.upscale.winfo_rooty()-canvas.winfo_rooty()
+            bottom = self.upscale_hint.winfo_rooty()+self.upscale_hint.winfo_height()-canvas.winfo_rooty()
         delta = y-10 if y < 10 else bottom-canvas.winfo_height()+10 if bottom > canvas.winfo_height()-10 else 0
         if delta:
             canvas.yview_moveto(canvas.yview()[0]+delta/bounds[3])
@@ -560,11 +576,24 @@ class Studio(ctk.CTk):
         self.sync_controls()
         self.status.configure(text=self.t('ui.settings_changed_check_the_files'))
 
+    def change_upscale_model(self, event):
+        if self.upscale_model.cget('state') == 'normal':
+            values = self.upscale_model.cget('values')
+            index = values.index(self.upscale_model.get()) + (1 if event.keysym == 'Down' else -1)
+            self.upscale_model.set(values[index % len(values)])
+            self.invalidate()
+        return 'break'
+
     def sync_controls(self):
         busy=bool(self.proc)
         self.preview_button.configure(state='normal' if self.plan and not busy else 'disabled')
         self.plan_button.configure(state='normal' if self.plan and not busy else 'disabled')
         self.method.configure(state='normal' if not busy and self.deint.get() else 'disabled')
+        editable = not busy and not self.observed_view
+        self.upscale._canvas.configure(takefocus=int(editable))
+        enabled = editable and bool(self.upscale.get())
+        self.upscale_model.configure(state='normal' if enabled else 'disabled')
+        self.upscale_model._canvas.configure(takefocus=int(enabled))
         on=bool(self.ocr.get())
         self.rate.configure(state='normal' if on and not busy else 'disabled',
             button_color=ACCENT if on else '#53616a', progress_color=ACCENT if on else EDGE)
@@ -610,7 +639,7 @@ class Studio(ctk.CTk):
     def show_components(self):
         from vhs_studio.media.preflight import components_text
         cfg = dict(deinterlace=bool(self.deint.get()), replace=bool(self.replace.get()),
-                   method=self.method.get(), upscale=bool(self.upscale.get()))
+                   method=self.method.get(), upscale=bool(self.upscale.get()), upscale_model=self.upscale_model.get())
         self.text_dialog(self.t('ui.components'), components_text(self.language, cfg))
 
     def show_ocr_options(self):
@@ -835,7 +864,7 @@ class Studio(ctk.CTk):
         if not any(options.values()):
             raise ValueError(self.t('ui.please_enable_at_least_one_processing'))
         options.update(notifications=bool(self.notifications.get()),language=self.language,
-            output_profile=self.selected_output_profile())
+            upscale_model=self.upscale_model.get(), output_profile=self.selected_output_profile())
         if self.ocr_profile is not None:
             options['ocr_profile'] = self.ocr_profile
         return dict(source=str(source.resolve()), output=str(output.resolve()), archive=archive, method=self.method.get(), recursive=bool(self.recursive.get()), limit=limit, cpu_mode=self.work_mode(), ocr_rate=[0.25, 0.5, 1.0, 2.0, 4.0][round(self.rate.get())], **options)
@@ -1217,7 +1246,7 @@ class Studio(ctk.CTk):
             **self.guidance.snapshot(),
             archive=self.mode.get()==self.t('ui.update_family_archive'), method=self.method.get(),
             **{k:bool(getattr(self,k).get()) for k in ('deint','replace','upscale','ocr','recursive','notifications')},
-            output_profile=self.selected_output_profile(),
+            upscale_model=self.upscale_model.get(), output_profile=self.selected_output_profile(),
             ocr_profile=self.ocr_profile,
             limit=self.limit.get() if self.scope.get()==self.t('ui.limit_the_number') else '0', max_files=self.limit.get(), rate=round(self.rate.get()),
             cpu_mode=self.work_mode())
@@ -1235,6 +1264,8 @@ class Studio(ctk.CTk):
         self.mode.set(self.t('ui.update_family_archive') if saved.get('archive') else self.t('ui.export_to_an_output_folder'))
         if saved.get('method') in ('QTGMC','BWDIF'):
             self.method.set(saved['method'])
+        model = saved.get('upscale_model')
+        self.upscale_model.set(model if isinstance(model, str) and model in MODELS else DEFAULT_MODEL)
         for name in ('deint','replace','upscale','ocr','recursive'):
             if name in saved:
                 getattr(self,name).select() if saved[name] else getattr(self,name).deselect()
