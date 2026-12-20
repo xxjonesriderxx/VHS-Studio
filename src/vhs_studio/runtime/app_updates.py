@@ -109,16 +109,9 @@ def launch_helper(staged, info, restart_args=None, *, elevate=False, language='e
     attempt = Path(tempfile.mkdtemp(prefix='apply-', dir=staged.parent))
     decision = attempt / 'decision.txt'
     if elevate:
-        import psutil
         if digest(staged) != data['new_sha256']:
             raise ValueError('Replacement integrity check failed')
-        owners = [os.getpid()]
-        try:
-            parent = psutil.Process(os.getppid())
-            if Path(parent.exe()).resolve() == target:
-                owners.append(parent.pid)
-        except psutil.Error:
-            pass
+        owners = [os.getpid(), *_launcher_ancestors(target)]
         helper_pid = _launch_elevated(staged, target, data, owners, decision)
         if helper_pid is None:
             attempt.rmdir()
@@ -340,10 +333,25 @@ def apply(request_path):
         backup.rename(target)
         raise
 
+def _launcher_ancestors(target):
+    import psutil
+
+    # A Windows virtual environment can put a Python redirector between
+    # the app process and the native launcher that owns its executable.
+    owners = []
+    for process in psutil.Process().parents():
+        try:
+            if Path(process.exe()).resolve() == target:
+                owners.append(process.pid)
+        except (psutil.Error, OSError):
+            continue
+    return owners
+
+
 def other_instances():
     import psutil
-    own={os.getpid(),os.getppid()}
     target=running_executable()
+    own={os.getpid(), *_launcher_ancestors(target)}
     for proc in psutil.process_iter(['pid','exe']):
         try:
             if proc.info['pid'] not in own and proc.info['exe'] and Path(proc.info['exe']).resolve()==target:

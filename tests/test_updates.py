@@ -8,12 +8,28 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from vhs_studio.runtime import app_updates as updates
 from datetime import date,timedelta
 from vhs_studio.app_version import VERSION
 
 class UpdateTests(unittest.TestCase):
+    def test_instance_check_distinguishes_own_launcher_from_another(self):
+        target = Path('VHS Studio.exe').resolve()
+        redirector = SimpleNamespace(pid=101, exe=lambda: str(Path('python.exe').resolve()))
+        launcher = SimpleNamespace(pid=102, exe=lambda: str(target),
+                                   info={'pid': 102, 'exe': str(target)})
+        second = SimpleNamespace(info={'pid': 103, 'exe': str(target)})
+        current = SimpleNamespace(parents=lambda: [redirector, launcher])
+        psutil = SimpleNamespace(Process=lambda: current, Error=OSError, process_iter=lambda _: [launcher])
+        with (patch.dict(sys.modules, {'psutil': psutil}),
+              patch.object(updates, 'running_executable', return_value=target)):
+            self.assertEqual(updates._launcher_ancestors(target), [launcher.pid])
+            self.assertFalse(updates.other_instances())
+            psutil.process_iter = lambda _: [launcher, second]
+            self.assertTrue(updates.other_instances())
+
     def test_write_probe_requests_elevation_only_for_permission_failure(self):
         target = Path('VHS Studio.exe')
         with patch('tempfile.TemporaryFile', side_effect=PermissionError):
