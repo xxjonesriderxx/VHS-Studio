@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -19,7 +21,7 @@ class CompletionReceipts(unittest.TestCase):
     def setUp(self):
         self.temporary=tempfile.TemporaryDirectory(prefix='vhs-completion-test-')
         self.addCleanup(self.temporary.cleanup)
-        self.base=Path(self.temporary.name)
+        self.base=Path(self.temporary.name).resolve()
         self.state=self.base/'state'
         self.environment=patch.dict(os.environ,VHS_STUDIO_STATE_DIR=str(self.state))
         self.environment.start();self.addCleanup(self.environment.stop)
@@ -268,33 +270,6 @@ class CompletionReceipts(unittest.TestCase):
         self.assertTrue(all(row['status']=='Fertig' for row in records if row['event']=='result'))
         self.assertTrue(all(row['failed']==0 for row in records if row['event']=='done'))
 
-    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
-    def test_startup_observer_reuses_start_guards_after_replacement(self):
-        old=self.source/'startup - Deinterlaced.mp4';old.write_bytes(b'old BWDIF rendition')
-        job=dict(self.job,path=str(old),relative=old.name,name=old.name,replace=True)
-        cfg=dict(self.cfg,archive=True,output=str(self.source))
-        sources={str(Path(job[field]).resolve()):preferences.file_identity(job[field])[1:] for field in ('input','path')}
-        key=preferences.completion_key(cfg,job,source_identities=sources)
-        jobs=self.state/'jobs';(jobs/'scan').mkdir(parents=True)
-        preferences.write_json(self.state/'autostart.json',dict(enabled=True,config=cfg))
-        def serve(request):
-            tool=request['tool'];arguments=request['arguments']
-            if tool=='scan_folder':return dict(id='scan')
-            if tool=='start_processing':
-                outputs=self.publish_fixture(cfg,job)
-                preferences.record_success(cfg,job,outputs,key=key,source_identities=sources)
-                return dict(id='processing')
-            if arguments['job_id']=='scan':
-                return dict(running=False,completion=dict(event='plan',jobs=[job],errors=[]))
-            return dict(running=False,completion=dict(event='done',failed=0),
-                        results=[dict(index=0,status='Fertig',detail=str(old))])
-        with patch.dict('sys.modules', {'vhs_studio.mcp_server':SimpleNamespace(serve=serve,JOBS=jobs)}):
-            preferences.run_startup()
-        status=preferences.read_json(self.state/'autostart-status.json')
-        self.assertEqual(status['state'],'finished')
-        self.assertFalse(status['completion_errors'])
-        self.assertIn(key,preferences.read_json(self.state/'autostart-completed.json'))
-
     def test_concurrent_workers_do_not_lose_other_successes(self):
         fixtures=[(self.make_job(str(index))) for index in range(12)]
         outputs=[self.outputs(job=job) for job in fixtures]
@@ -374,61 +349,372 @@ class CompletionReceipts(unittest.TestCase):
         self.legacy(with_history=True,limit=3)
         self.assertFalse(preferences.is_complete(dict(self.cfg,cpu_mode='full',limit=9),self.job))
 
-    @unittest.skipUnless(os.name=='nt','Login lock uses the Windows runtime.')
-    def test_startup_handles_a_job_completed_by_another_worker_after_scan(self):
-        outputs=self.outputs()
-        jobs=self.state/'jobs';(jobs/'scan').mkdir(parents=True)
-        preferences.write_json(self.state/'autostart.json',dict(enabled=True,config=self.cfg))
-        def serve(request):
-            tool=request['tool'];arguments=request['arguments']
-            if tool=='scan_folder':return dict(id='scan')
-            if tool=='start_processing':
-                preferences.record_success(self.cfg,self.job,outputs)
-                return dict(id='processing')
-            if arguments['job_id']=='scan':
-                return dict(running=False,completion=dict(event='plan',jobs=[self.job],errors=[]))
-            return dict(running=False,completion=dict(event='done',failed=0),
-                        results=[dict(index=0,status='Fertig',detail='Already completed and verified')])
-        with patch.dict('sys.modules', {'vhs_studio.mcp_server':SimpleNamespace(serve=serve,JOBS=jobs)}):
-            preferences.run_startup()
-        status=preferences.read_json(self.state/'autostart-status.json')
-        self.assertEqual(status['state'],'finished')
-        self.assertFalse(status['completion_errors'])
+    def startup(self, cfg=None, probe=None, render=None, use_db=None):
+        from vhs_studio.media import engine
+        cfg=cfg or self.cfg
+        preferences.write_json(self.state/'autostart.json',dict(enabled=True,config=cfg))
 
-    @unittest.skipUnless(os.name=='nt','Login lock uses the Windows runtime.')
-    def test_startup_records_first_success_before_the_rest_of_batch_finishes(self):
-        from vhs_studio.data.archive_layout import data_folder
-        second=self.make_job('second')
-        outputs=self.outputs()
-        database=data_folder(self.output)/'VHS-Studio.sqlite3'
-        database.parent.mkdir(parents=True,exist_ok=True)
-        with closing(sqlite3.connect(database)) as db, db:
-            db.execute('CREATE TABLE runs(input TEXT,output TEXT,details TEXT)')
-            db.execute('INSERT INTO runs VALUES(?,?,?)',(self.job['path'],str(outputs[0]),
-                json.dumps(dict(files=[dict(path=str(path)) for path in outputs]))))
-        jobs=self.state/'jobs';scan=jobs/'scan';scan.mkdir(parents=True)
-        preferences.write_json(self.state/'autostart.json',dict(enabled=True,config=dict(self.cfg,limit=0)))
-        polls=[]
-        def serve(request):
-            tool=request['tool'];arguments=request['arguments']
-            if tool=='scan_folder':return dict(id='scan')
-            if tool=='start_processing':return dict(id='processing')
-            if arguments['job_id']=='scan':
-                return dict(running=False,completion=dict(event='plan',jobs=[self.job,second],errors=[]))
-            if not polls:
-                polls.append(1)
-                return dict(running=True,results=[dict(index=0,status='Fertig',detail=str(outputs[0])),
-                    dict(index=1,status='Fehler',detail='fixture failure')])
-            self.assertTrue(preferences.is_complete(self.cfg,self.job))
-            self.assertFalse(preferences.is_complete(self.cfg,second))
-            raise RuntimeError('Session interrupted after first success')
-        fake=SimpleNamespace(serve=serve,JOBS=jobs)
-        with patch.dict('sys.modules', {'vhs_studio.mcp_server':fake}),patch.object(preferences.time,'sleep'):
+        def media(path, **options):
+            tags={'comment':'Deinterlacing: QTGMC'} if Path(path).read_bytes().startswith(b'verified ') else {}
+            return dict(seconds=1,interlaced=True,format=dict(tags=tags))
+
+        def process(settings,job,logdir,db):
+            self.assertTrue(job['_source_identities'])
+            if use_db:
+                use_db(db)
+            if render:
+                render(job)
+            return str(self.publish_fixture(settings,job)[0])
+
+        with patch.object(engine.runtime,'prepare'), patch.object(engine,'probe',side_effect=probe or media), \
+             patch.object(engine,'process_job',side_effect=process):
             preferences.run_startup()
-        self.assertTrue(preferences.is_complete(dict(self.cfg,cpu_mode='background',limit=2),self.job))
-        self.assertFalse(preferences.is_complete(self.cfg,second))
-        self.assertTrue(preferences.read_json(self.state/'autostart-completed.json'))
-        self.assertEqual(preferences.read_json(self.state/'autostart-status.json')['state'],'error')
+        return preferences.read_json(self.state/'autostart-status.json')
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_processes_a_video_while_the_next_one_is_still_being_checked(self):
+        from vhs_studio.media import engine
+
+        second=self.make_job('next')
+        checking_second, rendering_first=Event(),Event()
+
+        def probe(path, **options):
+            if str(path)==second['path']:
+                checking_second.set()
+                if not rendering_first.wait(8):
+                    raise AssertionError('The first video did not start while the second was being checked')
+            return dict(seconds=1,interlaced=True)
+
+        def render(job):
+            if job['path']==self.job['path']:
+                if not checking_second.wait(8):
+                    raise AssertionError('The search did not continue while rendering')
+                rendering_first.set()
+            else:
+                self.assertTrue(preferences.is_complete(self.cfg,self.job))
+
+        paths=[Path(item['path']) for item in (self.job,second)]
+        with patch.object(engine,'recording_paths',return_value=iter(paths)):
+            status=self.startup(probe=probe,render=render)
+        self.assertEqual(status['state'],'finished',status)
+        self.assertEqual(status['completion']['total'],2)
+        self.assertEqual(status['completion']['failed'],0,status)
+        self.assertTrue(preferences.is_complete(self.cfg,second))
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_persists_backlog_and_verifies_it_first_on_the_next_login(self):
+        late=self.make_job('late')
+        config=dict(self.cfg,limit=1)
+        self.assertEqual(self.startup(config)['completion']['total'],1)
+        pending,=[job for job in (self.job,late) if not preferences.is_complete(config,job)]
+        early=self.make_job('aaaa-new')
+        checked, rendered=[],[]
+
+        def probe(path, **options):
+            checked.append(str(path))
+            return dict(seconds=1,interlaced=True)
+
+        status=self.startup(config,probe=probe,render=lambda job:rendered.append(job['path']))
+        self.assertEqual(status['state'],'finished',status)
+        self.assertEqual(checked[0],pending['path'])
+        self.assertIn(early['path'],checked)
+        self.assertEqual(rendered,[pending['path']])
+        self.assertFalse(preferences.is_complete(config,early))
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_detects_deleted_archived_replacement_and_keeps_its_backup(self):
+        cfg,job,sources,key,outputs=self.archived_fixture('archive',replace=True)
+        cfg['deinterlace']=False
+        key=preferences.completion_key(cfg,job,source_identities=sources)
+        preferences.record_success(cfg,job,outputs,key=key,source_identities=sources)
+        # Simulate a receipt and job record from before the startup output index existed.
+        with closing(preferences._completion_database()) as db, db:
+            db.execute('DELETE FROM startup_outputs')
+            db.execute('INSERT INTO startup_history(profile) VALUES(?)',(preferences.startup_profile_key(cfg),))
+        missing=dict(job,path=str(self.source/'unavailable - Deinterlaced.mp4'))
+        preferences.write_json(self.state/'jobs'/'000-malformed'/'config.json',
+                               dict(cfg,jobs=None,_source_identities=sources))
+        preferences.write_json(self.state/'jobs'/'legacy'/'config.json',
+                               dict(cfg,jobs=[missing,job],_source_identities=sources))
+        Path(job['path']).unlink()
+        status=self.startup(cfg,render=lambda job:self.fail('A missing archived replacement must not render blindly'))
+        self.assertEqual(status['state'],'needs_attention',status)
+        self.assertEqual(status['completion']['missing_outputs'],[job['path']])
+        backup=next(Path(row['backup']) for row in planned_transfers(cfg,job) if row.get('backup'))
+        self.assertEqual(backup.read_bytes(),b'old BWDIF rendition')
+        self.assertTrue(Path(job['input']).exists())
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_qtgmc_job_uses_the_matching_archive_original(self):
+        from vhs_studio.data import archive_layout
+
+        cfg=dict(self.cfg, archive=True, output=str(self.source), replace=True, deinterlace=False)
+        originals=archive_layout.folder(self.source,'originals')
+        originals.mkdir()
+        original=originals/Path(self.job['path']).name
+        Path(self.job['path']).rename(original)
+        replacement=self.source/'fixture - Deinterlaced.mp4'
+        replacement.write_bytes(b'old BWDIF rendition')
+        jobs=[]
+        status=self.startup(cfg,render=jobs.append)
+        self.assertEqual(status['state'],'finished',status)
+        self.assertEqual(status['completion']['failed'],0,status)
+        self.assertEqual(len(jobs),1)
+        self.assertTrue(jobs[0]['replace'])
+        self.assertEqual(Path(jobs[0]['input']),original)
+        self.assertEqual(self.startup(cfg)['state'],'nothing_pending')
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_reports_incomplete_walk_without_dropping_saved_work(self):
+        from vhs_studio.media import engine
+
+        with closing(preferences._completion_database()) as db, db:
+            db.execute('INSERT INTO startup_pending(profile,path) VALUES(?,?)',
+                       (preferences.startup_profile_key(self.cfg),self.job['path']))
+        # Simulate a partial NAS walk. The file is missing from this view only.
+        Path(self.job['path']).unlink()
+
+        def partial_walk(cfg, *, check, onerror):
+            onerror(PermissionError('NAS subfolder unavailable'))
+            return iter(())
+
+        with patch.object(engine,'recording_paths',side_effect=partial_walk):
+            status=self.startup()
+        self.assertEqual(status['state'],'needs_attention',status)
+        self.assertFalse(status['completion']['scan_complete'])
+        with closing(preferences._completion_database()) as db:
+            self.assertEqual(db.execute('SELECT path FROM startup_pending').fetchone()[0],self.job['path'])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_startup_keeps_completed_video_when_the_next_recording_fails(self):
+        jobs={job['path']:job for job in (self.job,self.make_job('second'))}
+        attempts=[]
+
+        def render(job):
+            attempts.append(job['path'])
+            if len(attempts)==2:
+                self.assertTrue(preferences.is_complete(self.cfg,jobs[attempts[0]]))
+                raise RuntimeError('Test render failed')
+
+        status=self.startup(render=render)
+        self.assertEqual(status['completion']['failed'],1,status)
+        self.assertTrue(preferences.is_complete(self.cfg,jobs[attempts[0]]))
+        self.assertFalse(preferences.is_complete(self.cfg,jobs[attempts[1]]))
+        resumed=[]
+        self.startup(render=lambda job:resumed.append(job['path']))
+        self.assertEqual(resumed,attempts[1:])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_limit_releases_writer_while_search_continues(self):
+        self.check_writer_is_idle(limit=1)
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_writer_and_database_are_idle_while_waiting_for_more_work(self):
+        self.check_writer_is_idle(limit=2)
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_pause_after_limit_is_not_a_scan_error(self):
+        self.check_writer_is_idle(limit=1,pause=True)
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_autostart_keeps_candidate_when_another_writer_acquires_the_lock(self):
+        self.check_writer_is_idle(limit=2,competing=True)
+
+    def check_writer_is_idle(self, limit, pause=False, competing=False):
+        import msvcrt
+        from vhs_studio.data import archive_layout
+        from vhs_studio.jobs import local_jobs
+        from vhs_studio.media import engine
+
+        second=self.make_job('next')
+        blocked,release,rendered=Event(),Event(),Event()
+        outcome=[]
+
+        def probe(path, **options):
+            if path==Path(second['path']):
+                blocked.set()
+                if not release.wait(8):
+                    raise AssertionError('The background check was not released')
+            return dict(seconds=1,interlaced=True)
+
+        emit=engine.emit
+        def observe(event, **fields):
+            emit(event,**fields)
+            if event=='result':
+                rendered.set()
+
+        def start():
+            def use_db(db):
+                db.execute('CREATE TABLE IF NOT EXISTS test_writes(id INTEGER)')
+                db.execute('INSERT INTO test_writes VALUES(1)')
+            outcome.append(self.startup(dict(self.cfg,limit=limit),probe=probe,use_db=use_db))
+
+        paths=[Path(item['path']) for item in (self.job,second)]
+        thread=Thread(target=start)
+        with patch.object(engine,'recording_paths',return_value=iter(paths)),patch.object(engine,'emit',side_effect=observe):
+            thread.start()
+            try:
+                self.assertTrue(blocked.wait(5) and rendered.wait(5))
+                lock=archive_layout.data_folder(self.output)/'.lauf.lock'
+                import time
+                deadline=time.monotonic()+2
+                with lock.open('r+b') as handle:
+                    while True:
+                        try:
+                            msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                self.fail('Writer lock is still held by the background scan')
+                            time.sleep(.02)
+                        else:
+                            with closing(sqlite3.connect(lock.parent/'VHS-Studio.sqlite3',timeout=.25)) as db:
+                                db.execute('BEGIN IMMEDIATE')
+                            if competing:
+                                release.set()
+                                thread.join(5)
+                                self.assertFalse(thread.is_alive(),'An occupied writer lock blocked background discovery')
+                            msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
+                            break
+                if pause:
+                    job_id=preferences.read_json(self.state/'autostart-status.json')['job_id']
+                    local_jobs.signal(job_id,'pause')
+                    thread.join(3)
+                    self.assertFalse(thread.is_alive(),'Pause waited for background discovery')
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertEqual(outcome[0]['completion']['total'],1 if competing else limit)
+        self.assertEqual(outcome[0]['state'],'needs_attention' if competing else 'finished',outcome)
+        self.assertEqual(outcome[0]['completion']['scan_complete'],not pause)
+        if pause:
+            self.assertTrue(outcome[0]['completion']['scan_interrupted'])
+        if competing:
+            self.assertEqual(self.startup()['completion']['total'],1)
+            self.assertTrue(preferences.is_complete(self.cfg,second))
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_pause_finishes_with_blocked_probe_and_discards_late_result(self):
+        from vhs_studio.jobs import local_jobs
+        from vhs_studio.jobs.startup_queue import StartupQueue
+
+        blocked,release,exited=Event(),Event(),Event()
+        outcome=[]
+
+        def probe(path, **options):
+            blocked.set()
+            release.wait(10)
+            return dict(seconds=1,interlaced=True)
+
+        search=StartupQueue._search
+        def mark_exit(queue):
+            try:
+                search(queue)
+            finally:
+                exited.set()
+
+        thread=Thread(target=lambda:outcome.append(self.startup(probe=probe)))
+        with patch.object(StartupQueue,'_search',mark_exit):
+            thread.start()
+            try:
+                self.assertTrue(blocked.wait(5))
+                local_jobs.signal(preferences.read_json(self.state/'autostart-status.json')['job_id'],'pause')
+                thread.join(3)
+                self.assertFalse(thread.is_alive(),'Pause waited for the blocked scanner')
+                self.assertEqual(outcome[0]['state'],'paused')
+            finally:
+                release.set()
+                thread.join(10)
+                self.assertTrue(exited.wait(5))
+        with closing(preferences._completion_database()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM startup_pending').fetchone()[0],0)
+
+    @unittest.skipUnless(os.name=='nt','Worker process flags use Windows.')
+    def test_scanner_cancellation_terminates_its_probe_process(self):
+        from vhs_studio.jobs.startup_queue import StartupQueue
+        from vhs_studio.media import engine
+
+        launched=Event()
+        errors=[]
+        launch=StartupQueue._launch_probe
+        def capture(queue,*args,**kwargs):
+            process=launch(queue,*args,**kwargs)
+            launched.set()
+            return process
+
+        def search(queue):
+            try:
+                engine.command([sys.executable,'-c','import time; time.sleep(20)'],
+                               check=queue._check,launch=queue._launch_probe,timeout=25)
+            except InterruptedError:
+                pass
+            except Exception as error:
+                if not queue.stop.is_set():
+                    errors.append(error)
+
+        with patch.object(StartupQueue,'_launch_probe',capture),patch.object(StartupQueue,'_search',search):
+            with StartupQueue(self.cfg,lambda:False,lambda:None) as queue:
+                self.assertTrue(launched.wait(5))
+            self.assertNotEqual(queue.probe_process.wait(timeout=3),0)
+            queue.thread.join(3)
+            self.assertFalse(queue.thread.is_alive())
+        self.assertEqual(errors,[])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_saved_path_redirect_is_rejected_before_probe(self):
+        path=Path(self.job['path'])
+        outside=self.base/'outside.mkv'
+        outside.write_bytes(b'outside the configured source')
+        profile=preferences.startup_profile_key(self.cfg)
+        with closing(preferences._completion_database()) as db, db:
+            db.execute('INSERT INTO startup_pending(profile,path) VALUES(?,?)',(profile,str(path)))
+        resolve=Path.resolve
+        def redirected(candidate, *args, **kwargs):
+            return outside if candidate==path else resolve(candidate,*args,**kwargs)
+
+        probed=[]
+        with patch.object(Path,'resolve',redirected):
+            status=self.startup(probe=lambda path, **options:probed.append(path))
+        self.assertEqual(probed,[])
+        self.assertEqual(status['state'],'needs_attention')
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_archive_audit_reports_changed_output_at_same_path(self):
+        cfg,job,sources,_,outputs=self.archived_fixture('changed',replace=True)
+        cfg['deinterlace']=False
+        preferences.record_success(cfg,job,outputs,source_identities=sources)
+        Path(job['path']).write_bytes(b'verified but different video')
+        status=self.startup(cfg)
+        self.assertEqual(status['state'],'needs_attention',status)
+        self.assertEqual(status['completion']['changed_outputs'],[job['path']])
+        self.assertEqual(status['completion']['missing_outputs'],[])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_archive_audit_follows_rendition_moved_by_later_openproteus(self):
+        cfg=dict(self.cfg,archive=True,output=str(self.source))
+        self.assertEqual(self.startup(cfg)['state'],'finished')
+        rendition=self.source/'fixture - Deinterlaced.mp4'
+        self.assertTrue(rendition.exists())
+        upscale=dict(cfg,deinterlace=False,upscale=True)
+        self.assertEqual(self.startup(upscale,probe=lambda path, **options:dict(seconds=1,interlaced=False))['state'],'finished')
+        moved=self.source/'_Deinterlaced'/rendition.name
+        self.assertTrue(moved.exists())
+        self.assertEqual(self.startup(cfg)['state'],'nothing_pending')
+        moved.unlink()
+        self.assertEqual(self.startup(cfg)['completion']['missing_outputs'],[str(moved)])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_unattempted_work_goes_before_persistent_failure(self):
+        self.make_job('next')
+        cfg=dict(self.cfg,limit=1)
+        attempted=[]
+        def render(job):
+            attempted.append(job['path'])
+            if len(attempted)==1:
+                raise RuntimeError('Test persistent failure')
+
+        self.assertEqual(self.startup(cfg,render=render)['completion']['failed'],1)
+        self.assertEqual(self.startup(cfg,render=render)['completion']['failed'],0)
+        self.assertNotEqual(attempted[0],attempted[1])
 
 
 if __name__=='__main__':unittest.main()

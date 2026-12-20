@@ -123,6 +123,8 @@ def _event_summary(folder):
                 if kind == 'job':
                     summary['current']=event
                     summary['progress']=None
+                    if 'recording' in event:
+                        summary.setdefault('recordings',[]).append(event['recording'])
                 if kind == 'policy':
                     summary['policy']=event
         unchanged = signature == _file_signature(path)
@@ -244,6 +246,16 @@ def resume_config(job_id):
     if state["running"] or ending.get("event") != "paused":
         raise ValueError("Only a stopped, paused job can be resumed.")
     cfg = json.loads((location(job_id) / "config.json").read_text("utf8"))
+    from vhs_studio.jobs.work_policy import normalize_mode
+    policy=preferences.read_json(Path(state.get('control_folder',location(job_id)))/'policy.json')
+    if 'mode' in policy:
+        cfg['cpu_mode']=normalize_mode(policy['mode'])
+    if cfg.get("startup_queue"):
+        if cfg["limit"]:
+            cfg["limit"]-=ending["next_index"]
+            if cfg["limit"] <= 0:
+                raise ValueError("No remaining videos for this login.")
+        return dict(cfg, jobs=[], scan_only=False, startup=False, origin="resume")
     remaining = cfg["jobs"][ending["next_index"]:]
     if not remaining:
         raise ValueError("No remaining videos.")
@@ -255,9 +267,5 @@ def resume_config(job_id):
             expected=cfg.get("_source_identities",{}).get(str(path.resolve()))
             if expected is None or preferences.file_identity(path)[1:] != expected:
                 raise ValueError("A remaining source changed since this batch started; scan again.")
-    from vhs_studio.jobs.work_policy import normalize_mode
-    policy=preferences.read_json(Path(state.get('control_folder',location(job_id)))/'policy.json')
-    if 'mode' in policy:
-        cfg['cpu_mode']=normalize_mode(policy['mode'])
     cfg.update(jobs=remaining, scan_only=False, startup=False, origin="resume")
     return cfg

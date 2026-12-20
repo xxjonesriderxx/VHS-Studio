@@ -42,12 +42,8 @@ def reconnect_stdio():
         stream=os.fdopen(fd,mode,buffering=0)
         setattr(sys,name,io.TextIOWrapper(stream,encoding="utf8",write_through=True))
 
-def create_server():
-    from mcp.server.fastmcp import FastMCP
-    from mcp.types import ImageContent,TextContent
+def options_model():
     from pydantic import BaseModel,ConfigDict,Field
-    import psutil
-    from vhs_studio.ocr.review import review_prompt
 
     class Options(BaseModel):
         model_config=ConfigDict(extra="forbid")
@@ -66,7 +62,35 @@ def create_server():
         archive: bool=False
         notifications: bool=True
         language: str='en'
+    return Options
 
+
+def scan_config(source, output, options, *, model=None):
+    from vhs_studio.ocr.ocr_options import normalize
+
+    settings=(model or options_model()).model_validate(options or {}).model_dump(exclude_none=True)
+    settings['ocr_profile']=normalize(settings.get('ocr_profile'))
+    src=Path(source).expanduser().resolve()
+    dst=Path(output).expanduser().resolve()
+    if not src.is_dir():
+        raise ValueError("Source folder does not exist.")
+    if settings["archive"]:
+        if src!=dst:
+            raise ValueError("Archive mode requires the same source and output folder. Processing initializes missing archive folders in English and preserves existing German folders.")
+    elif src==dst:
+        raise ValueError("Export destination must differ from source.")
+    if not any(settings[x] for x in ("deinterlace","replace","upscale","ocr")):
+        raise ValueError("Select at least one operation.")
+    return dict(settings, source=str(src), output=str(dst))
+
+
+def create_server():
+    from mcp.server.fastmcp import FastMCP
+    from mcp.types import ImageContent,TextContent
+    import psutil
+    from vhs_studio.ocr.review import review_prompt
+
+    Options = options_model()
     mcp=FastMCP("VHS Studio",instructions="Restore digitised VHS recordings locally. Scan first, inspect the plan, then start_processing. Archive mode moves prior versions into archive folders. Export mode preserves inputs. OCR dates are clues and require visual verification. No cloud upload.")
 
     def location(job_id):
@@ -312,21 +336,7 @@ def create_server():
     @mcp.tool()
     def scan_folder(source: str,output: str,options: dict | None=None) -> dict:
         """Start a read-only asynchronous source scan. Poll get_job_status for its plan."""
-        settings=Options.model_validate(options or {}).model_dump(exclude_none=True)
-        from vhs_studio.ocr.ocr_options import normalize
-        settings['ocr_profile']=normalize(settings.get('ocr_profile'))
-        src=Path(source).expanduser().resolve()
-        dst=Path(output).expanduser().resolve()
-        if not src.is_dir():
-            raise ValueError("Source folder does not exist.")
-        if settings["archive"]:
-            if src!=dst:
-                raise ValueError("Archive mode requires the same source and output folder. Processing initializes missing archive folders in English and preserves existing German folders.")
-        elif src==dst:
-            raise ValueError("Export destination must differ from source.")
-        if not any(settings[x] for x in ("deinterlace","replace","upscale","ocr")):
-            raise ValueError("Select at least one operation.")
-        return launch(dict(settings,source=str(src),output=str(dst),scan_only=True),"scan")
+        return launch(dict(scan_config(source, output, options, model=Options), scan_only=True), "scan")
 
     @mcp.tool()
     def start_processing(scan_id: str,origin: Literal['manual','autostart']='manual') -> dict:

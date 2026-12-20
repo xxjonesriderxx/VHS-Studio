@@ -12,7 +12,7 @@ import sys
 import time
 import sqlite3
 from vhs_studio.data.archive_layout import sqlite_read_uri
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 
 
 def system_language():
@@ -131,11 +131,51 @@ def job_key(cfg, job):
     return completion_key(cfg,job)
 
 
+def startup_profile_key(cfg):
+    from vhs_studio.ocr.ocr_options import normalize
+
+    profile = {key: os.path.normcase(os.path.normpath(cfg[key])) for key in ('source', 'output')}
+    profile.update(archive=bool(cfg.get('archive')), recursive=cfg.get('recursive', True),
+                   deinterlace=cfg.get('deinterlace', True), replace=bool(cfg.get('replace')),
+                   upscale=bool(cfg.get('upscale')), ocr=bool(cfg.get('ocr')))
+    if profile['deinterlace']:
+        profile['method'] = cfg.get('method', 'QTGMC')
+    if profile['deinterlace'] or profile['replace'] or profile['upscale']:
+        profile['output_profile'] = cfg.get('output_profile', 'restoration')
+    if profile['ocr']:
+        profile.update(ocr_rate=float(cfg.get('ocr_rate', 1)), ocr_profile=normalize(cfg.get('ocr_profile')))
+    return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+
+
 def _completion_database():
     root=state_dir();root.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(root/'completed-jobs.sqlite3',timeout=10)
     try:
-        db.execute('CREATE TABLE IF NOT EXISTS completed_jobs(key TEXT PRIMARY KEY, outputs TEXT NOT NULL, finished REAL NOT NULL)')
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS completed_jobs(
+                key TEXT PRIMARY KEY, outputs TEXT NOT NULL, finished REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS startup_pending(
+                profile TEXT NOT NULL, path TEXT NOT NULL, last_failure REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY(profile, path));
+            CREATE TABLE IF NOT EXISTS startup_outputs(
+                profile TEXT NOT NULL, path TEXT NOT NULL, size INTEGER, mtime_ns INTEGER,
+                PRIMARY KEY(profile, path));
+            CREATE TABLE IF NOT EXISTS startup_history(
+                profile TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE IF NOT EXISTS startup_output_moves(
+                source TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, target TEXT NOT NULL,
+                PRIMARY KEY(source, size, mtime_ns));
+        """)
+        for table, field, kind in (
+            ('startup_pending', 'last_failure', 'REAL NOT NULL DEFAULT 0'),
+            ('startup_outputs', 'size', 'INTEGER'),
+            ('startup_outputs', 'mtime_ns', 'INTEGER'),
+            ('startup_history', 'version', 'INTEGER NOT NULL DEFAULT 1'),
+        ):
+            if field not in {row[1] for row in db.execute(f'PRAGMA table_info({table})')}:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN {field} {kind}')
+        db.commit()
     except BaseException:
         db.close()
         raise
@@ -190,11 +230,12 @@ def _ocr_complete(cfg, job, identities):
     return False
 
 
-def record_success(cfg, job, outputs, *, key=None, source_identities=None):
+def record_success(cfg, job, outputs, *, key=None, source_identities=None, write_guard=nullcontext):
     """Validate original identities at their planned post-publication locations."""
     from vhs_studio.media.preflight import planned_transfers
     transfers=planned_transfers(cfg,job)
     guarded_outputs=[]
+    moves=[]
     if source_identities is not None:
         initial=completion_key(cfg,job,source_identities=source_identities)
         if key is not None and initial!=key:
@@ -213,7 +254,9 @@ def record_success(cfg, job, outputs, *, key=None, source_identities=None):
             if relocated and Path(source).exists() and not any(row['kind']=='render'
                     and str(Path(row['target']).resolve())==source for row in transfers):
                 raise ValueError('Source changed before completion was recorded.')
-            if relocated:guarded_outputs.append(checked)
+            if relocated:
+                guarded_outputs.append(checked)
+                moves.append((source, *source_identities[source], str(Path(checked).resolve())))
         try:current=completion_key(cfg,job)
         except FileNotFoundError:current=None
     else:
@@ -238,11 +281,27 @@ def record_success(cfg, job, outputs, *, key=None, source_identities=None):
         raise ValueError('Completion is missing a required rendition.')
     if not _ocr_complete(cfg,job,identities):
         raise ValueError('Completion is missing the matching finished OCR scan.')
-    with closing(_completion_database()) as db, db:
+    profile=startup_profile_key(cfg)
+    with write_guard(), closing(_completion_database()) as db, db:
         # A replacement has a new identity at its old pathname; retain both lookups.
         for receipt_key in {key,current} - {None}:
             db.execute('INSERT OR REPLACE INTO completed_jobs VALUES(?,?,?)',
                        (receipt_key,json.dumps(identities),time.time()))
+        for source,size,mtime,target in set(moves):
+            db.execute('INSERT OR REPLACE INTO startup_output_moves VALUES(?,?,?,?)',(source,size,mtime,target))
+            db.execute('''
+                INSERT INTO startup_outputs(profile,path,size,mtime_ns)
+                SELECT profile,?, ?, ? FROM startup_outputs
+                WHERE path=? AND (size IS NULL OR (size=? AND mtime_ns=?))
+                ON CONFLICT(profile,path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns
+            ''', (target,size,mtime,source,size,mtime))
+            db.execute('DELETE FROM startup_outputs WHERE path=? AND (size IS NULL OR (size=? AND mtime_ns=?))',
+                       (source,size,mtime))
+        db.executemany('''
+            INSERT INTO startup_outputs(profile,path,size,mtime_ns) VALUES(?,?,?,?)
+            ON CONFLICT(profile,path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns
+        ''', ((profile,*identity) for identity in identities if identity[0] in expected))
+        db.execute('DELETE FROM startup_pending WHERE profile=? AND path=?',(profile,job['path']))
     return key
 
 
@@ -313,7 +372,7 @@ def _stored_outputs(key):
     return None
 
 
-def is_complete(cfg, job):
+def is_complete(cfg, job, *, write_guard=nullcontext):
     try:
         key=completion_key(cfg,job)
     except (OSError,ValueError):
@@ -327,54 +386,26 @@ def is_complete(cfg, job):
     identities=_legacy_match(cfg,job,ledger)
     if identities:
         try:
-            record_success(cfg,job,[identity[0] for identity in identities],key=key)
+            record_success(cfg,job,[identity[0] for identity in identities],key=key,write_guard=write_guard)
             return True
         except (OSError,ValueError):
             return False
     return False
 
-def _result_outputs(cfg, job, result):
-    from vhs_studio.data.archive_layout import data_folder
-    outputs={str(result['detail'])}
-    database=data_folder(cfg['output'])/'VHS-Studio.sqlite3'
-    if database.is_file():
-        with closing(sqlite3.connect(database,timeout=10)) as db:
-            row=db.execute('SELECT details FROM runs WHERE input=? AND output=? ORDER BY rowid DESC LIMIT 1',
-                           (job['path'],result['detail'])).fetchone()
-        if row:
-            outputs.update(item['path'] for item in json.loads(row[0])['files'])
-    return sorted(outputs)
+def log_startup(**fields):
+    write_json(state_dir()/'autostart-status.json', dict(updated=time.strftime('%Y-%m-%d %H:%M:%S'), **fields))
 
 
 def run_startup(*, show_tray=False):
-    """One batch per login. Completion ledger prevents repeats in export mode."""
+    """Run one streaming batch per login using the existing worker and tray."""
     import msvcrt
-    from vhs_studio.mcp_server import serve
-    root=state_dir(); root.mkdir(parents=True, exist_ok=True)
-    def call(tool, **arguments):
-        return serve(request=dict(tool=tool,arguments=arguments))
-    def wait(job,observe=None):
-        while True:
-            status=call('get_job_status',job_id=job['id'])
-            if observe:
-                observe(status)
-            if not status['running']:
-                return status
-            time.sleep(.5)
-    def log(**fields):
-        write_json(root/'autostart-status.json', dict(updated=time.strftime('%Y-%m-%d %H:%M:%S'), **fields))
-        if fields.get('state') in ('nothing_pending','error') and cfg.get('notifications',True):
-            from vhs_studio.runtime.notifications import send
-            if fields['state']=='nothing_pending':
-                send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_complete'),
-                     translate(cfg.get('language', 'en'), 'preferences.no_pending_recordings_for_this_batch'))
-            else:
-                send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_failed'),fields.get('error',''))
+    import uuid
+
+    root=state_dir()
+    root.mkdir(parents=True, exist_ok=True)
+
     cfg={}
     with (root/'autostart.lock').open('a+b') as lock, ExitStack() as ui:
-        lock.seek(0)
-        if not lock.read(1):
-            lock.write(b'0'); lock.flush()
         lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
@@ -392,58 +423,35 @@ def run_startup(*, show_tray=False):
                     pass
                 else:
                     ui.enter_context(startup_tray(cfg.get('language', system_language())))
-            options={k:v for k,v in cfg.items() if k not in ('source','output','gentle')}
-            limit=options.get('limit',2)
-            options['limit']=0
-            log(state='scanning')
-            scan=call('scan_folder',source=cfg['source'],output=cfg['output'],options=options)
-            status=wait(scan)
-            plan=status.get('completion') or {}
-            if plan.get('event')!='plan':
-                raise RuntimeError(str(plan))
-            ledger=read_json(root/'autostart-completed.json')
-            if not isinstance(ledger,dict):
-                ledger={}
-            pending=[]
-            keys=[]
-            source_snapshots=[]
-            for job in plan['jobs']:
-                if not is_complete(cfg,job):
-                    sources={str(Path(job[field]).resolve()):file_identity(job[field])[1:] for field in ('input','path')}
-                    pending.append(job);source_snapshots.append(sources)
-                    keys.append(completion_key(cfg,job,source_identities=sources))
-                    if limit and len(pending)>=limit:
-                        break
-            if not pending:
-                log(state='nothing_pending',scan_id=scan['id'],errors=plan.get('errors',[]))
-                return
-            # Save the filtered plan in the scan's private job file. Existing
-            # start_processing uses that plan; the engine still takes its lock.
-            from vhs_studio.mcp_server import JOBS
-            with (JOBS/scan['id']/'events.jsonl').open('a',encoding='utf8') as stream:
-                stream.write(json.dumps(dict(event='plan',jobs=pending,errors=plan.get('errors',[])))+'\n')
-            job=call('start_processing',scan_id=scan['id'],origin='autostart')
-            log(state='processing',job_id=job['id'],count=len(pending))
-            recorded=set()
-            completion_errors={}
-            def observe(status):
-                for result in status.get('results',[]):
-                    index=result.get('index')
-                    if result.get('status')!='Fertig' or type(index) is not int or not 0<=index<len(pending) or index in recorded:
-                        continue
-                    try:
-                        receipt=_stored_outputs(keys[index])
-                        outputs=[item[0] for item in receipt] if _current_outputs(receipt) else _result_outputs(cfg,pending[index],result)
-                        record_success(cfg,pending[index],outputs,key=keys[index],source_identities=source_snapshots[index])
-                        ledger[keys[index]]=dict(outputs=[file_identity(path) for path in outputs])
-                        # Compatibility mirror; only this startup-lock owner writes it.
-                        write_json(root/'autostart-completed.json',ledger)
-                        recorded.add(index)
-                        completion_errors.pop(index,None)
-                    except (OSError,ValueError,KeyError,sqlite3.Error) as error:
-                        completion_errors[index]=str(error)
-            status=wait(job,observe)
-            log(state='finished',job_id=job['id'],completion=status.get('completion'),results=status['results'],
-                completion_errors=completion_errors)
+            from vhs_studio.mcp_server import scan_config
+            from vhs_studio.jobs import local_jobs
+            from vhs_studio.media.engine import worker
+
+            options={key:value for key,value in cfg.items()
+                     if key not in ('source','output','gentle','origin','startup','jobs','scan_only') and not key.startswith('_')}
+            options.setdefault('limit', 2)
+            cfg=scan_config(cfg['source'], cfg['output'], options)
+            cfg.update(startup=True, startup_queue=True, scan_only=False, jobs=[])
+            job_id=uuid.uuid4().hex
+            folder=root/'jobs'/job_id
+            config=folder/'config.json'
+            write_json(config, cfg)
+            log_startup(state='scanning', job_id=job_id)
+            worker(config, folder/'events.jsonl')
+            status=local_jobs.status(job_id)
+            completion=status['completion']
+            state=completion['event']
+            if state == 'done':
+                if completion['failed'] or (not completion.get('scan_interrupted') and (
+                    completion['missing_outputs'] or completion['changed_outputs'] or completion['scan_errors']
+                    or not completion['scan_complete']
+                )):
+                    state='needs_attention'
+                else:
+                    state='finished' if completion['total'] else 'nothing_pending'
+            log_startup(state=state, job_id=job_id, completion=completion, results=status['results'])
         except Exception as error:
-            log(state='error',error=str(error))
+            log_startup(state='error', error=str(error))
+            if cfg.get('notifications', True):
+                from vhs_studio.runtime.notifications import send
+                send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_failed'), str(error))

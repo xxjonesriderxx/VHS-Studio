@@ -25,7 +25,7 @@ def check():
             preferences.run_startup()
             state = preferences.read_json(base/'state/autostart-status.json')
             assert state['state'] == 'nothing_pending', state
-            assert preferences.read_json(base/'state/autostart-completed.json')
+            assert (base/'state/completed-jobs.sqlite3').is_file()
             preferences.configure_startup(enabled=False, link_path=link)
             assert not link.exists()
             preferences.run_startup()

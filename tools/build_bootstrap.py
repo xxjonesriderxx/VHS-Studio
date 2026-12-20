@@ -29,6 +29,7 @@ SOURCE_FILES = (
     'src/vhs_studio/jobs/__init__.py',
     'src/vhs_studio/jobs/job_observer.py',
     'src/vhs_studio/jobs/local_jobs.py',
+    'src/vhs_studio/jobs/startup_queue.py',
     'src/vhs_studio/jobs/work_policy.py',
     'src/vhs_studio/mcp_server.py',
     'src/vhs_studio/media/__init__.py',

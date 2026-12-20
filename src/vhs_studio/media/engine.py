@@ -6,13 +6,15 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from fractions import Fraction
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from itertools import chain
 from vhs_studio.i18n import translate
 from vhs_studio.runtime import runtime_components as runtime
 from vhs_studio.data import archive_layout
@@ -23,6 +25,7 @@ FFMPEG = runtime.asset('media','bin/ffmpeg.exe')
 FFPROBE = runtime.asset('media','bin/ffprobe.exe')
 EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".mpg", ".mpeg", ".vob", ".mts", ".m2ts", ".dv"}
 EXCLUDED = archive_layout.EXCLUDED | {"_Autostart-Transfer", "$RECYCLE.BIN", "System Volume Information"}
+EXCLUDED_FOLDERS = {name.casefold() for name in EXCLUDED}
 STAGE = re.compile(r" - (Original|Deinterlaced(?: QTGMC| BWDIF)?|OpenProteus)$", re.I)
 EVENTS = None
 JOB_EVENTS = None
@@ -58,18 +61,43 @@ def emit(event, **values):
             JOB_EVENTS.write(line)
             JOB_EVENTS.flush()
 
-def command(args, **kwargs):
-    result = subprocess.run(list(map(str, args)), capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs)
+def command(args, *, check=None, launch=subprocess.Popen, timeout=None, **kwargs):
+    args = list(map(str, args))
+    if check is None:
+        result = subprocess.run(args, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout, **kwargs)
+    else:
+        check()
+        deadline = time.monotonic() + timeout
+        with launch(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    creationflags=subprocess.CREATE_NO_WINDOW, **kwargs) as process:
+            try:
+                while True:
+                    check()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(.2, remaining))
+                        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
     if result.returncode:
         raise RuntimeError(result.stderr.decode("utf8", errors="replace")[-2500:] or "Prozess wurde beendet.")
     return result
 
-def probe(path):
+def probe(path, *, check=None, launch=subprocess.Popen):
     global FFMPEG, FFPROBE
-    runtime.ensure('media')
-    FFMPEG=runtime.asset('media','bin/ffmpeg.exe')
-    FFPROBE=runtime.asset('media','bin/ffprobe.exe')
-    data = json.loads(command([FFPROBE, "-v", "error", "-show_streams", "-show_format", "-of", "json", path], timeout=45).stdout)
+    if check is None:
+        runtime.ensure('media')
+        FFMPEG=runtime.asset('media','bin/ffmpeg.exe')
+        FFPROBE=runtime.asset('media','bin/ffprobe.exe')
+    options = dict(check=check, launch=launch) if check is not None else {}
+    data = json.loads(command([FFPROBE, "-v", "error", "-show_streams", "-show_format", "-of", "json", path], timeout=45, **options).stdout)
     video = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
     if not video:
         raise ValueError("Keine Videospur gefunden.")
@@ -103,51 +131,89 @@ def deinterlacing_method(info):
     return None
 
 
-def discover(cfg):
+def recording_paths(cfg, *, check, onerror=None):
     source = Path(cfg["source"]).resolve()
     output = Path(cfg["output"]).resolve()
-    jobs, errors = [], []
-    for folder, directories, names in os.walk(source):
-        check_cancel()
-        directories[:] = sorted(d for d in directories if d not in EXCLUDED and not d.startswith(".vhs-"))
+    ordered = not cfg.get("startup_queue", False)
+    for folder, directories, names in os.walk(source, onerror=onerror):
+        check()
+        directories[:] = [d for d in directories if d.casefold() not in EXCLUDED_FOLDERS and not d.casefold().startswith(".vhs-")]
+        if ordered:
+            directories.sort()
+        else:
+            directories[:] = [d for d in directories if not ((Path(folder)/d).is_symlink() or (Path(folder)/d).is_junction())]
         if output != source:
             directories[:] = [d for d in directories if not (Path(folder) / d).resolve().is_relative_to(output)]
         if not cfg["recursive"]:
             directories[:] = []
-        for name in sorted(names):
+        for name in sorted(names) if ordered else names:
             path = Path(folder) / name
-            if path.suffix.lower() not in EXTENSIONS:
-                continue
-            processed = bool(re.search(r" - (Deinterlaced|OpenProteus)", path.stem))
-            try:
-                info = probe(path)
-                actions, actual, replacement = [], path, False
-                if cfg["replace"] and " - Deinterlaced" in path.stem:
-                    if deinterlacing_method(info)!='QTGMC':
-                        old = archive_layout.original(source,path.relative_to(source),STAGE.sub('',path.stem))
-                        if old and probe(old)["interlaced"]:
-                            actual, replacement = old, True
-                            actions.append("QTGMC-Austausch")
-                if cfg["deinterlace"] and not processed:
-                    actions.append("Deinterlacing" if info["interlaced"] else "MP4 erstellen")
-                if cfg["upscale"] and "OpenProteus" not in path.stem:
-                    if info["interlaced"] and not actions:
-                        errors.append(f"{name}: Vor dem Upscaling Deinterlacing aktivieren.")
-                        continue
-                    actions.append("OpenProteus 2×")
-                if cfg["ocr"]:
-                    actions.append("Datums-OCR")
-                if not actions:
-                    continue
-                job=dict(path=str(path), input=str(actual), relative=str(path.relative_to(source)), name=name,
-                         seconds=info["seconds"], action=" → ".join(actions), replace=replacement)
-                from vhs_studio.data import preferences
-                if preferences.is_complete(cfg,job):
-                    continue
+            if path.suffix.lower() in EXTENSIONS:
+                check()
+                yield path
+
+
+def check_startup_path(cfg, path, *, original=False):
+    """Reject redirected or excluded paths before scanning or editing an autostart input."""
+    source = Path(cfg['source'])
+    output = Path(cfg['output'])
+    relative = path.relative_to(source)
+    folders = relative.parts[:-1]
+    if original:
+        if not folders or folders[0].casefold() not in {name.casefold() for name in archive_layout.ALIASES['originals']}:
+            raise ValueError(f'Archive original is outside the configured originals folders: {path}')
+        folders = folders[1:]
+    elif output != source and path.is_relative_to(output):
+        raise ValueError(f'Recording is in the output folder: {path}')
+    if (path.suffix.lower() not in EXTENSIONS
+            or any(part.casefold() in EXCLUDED_FOLDERS or part.casefold().startswith('.vhs-') for part in folders)
+            or (not cfg['recursive'] and folders)
+            or path.resolve(strict=True) != path
+            or not stat.S_ISREG(path.stat().st_mode)):
+        raise ValueError(f'Recording is outside the eligible source paths: {path}')
+
+
+def check_startup_output(cfg, path):
+    if path.resolve() != path or not path.is_relative_to(Path(cfg['output'])):
+        raise ValueError(f'Publication path leaves the configured output folder: {path}')
+
+
+def inspect_recording(cfg, source, path, probe_video):
+    """Apply the same per-video rules for manual scans and the login queue."""
+    relative = path.relative_to(source)
+    processed = bool(re.search(r" - (Deinterlaced|OpenProteus)", path.stem))
+    info = probe_video(path)
+    actions, actual, replacement = [], path, False
+    if cfg["replace"] and " - Deinterlaced" in path.stem and deinterlacing_method(info) != 'QTGMC':
+        old = archive_layout.original(source, relative, STAGE.sub('',path.stem))
+        if old and probe_video(old)["interlaced"]:
+            actual, replacement = old, True
+            actions.append("QTGMC-Austausch")
+    if cfg["deinterlace"] and not processed:
+        actions.append("Deinterlacing" if info["interlaced"] else "MP4 erstellen")
+    if cfg["upscale"] and "OpenProteus" not in path.stem:
+        if info["interlaced"] and not actions:
+            raise ValueError("Vor dem Upscaling Deinterlacing aktivieren.")
+        actions.append("OpenProteus 2×")
+    if cfg["ocr"]:
+        actions.append("Datums-OCR")
+    if actions:
+        return dict(path=str(path), input=str(actual), relative=str(relative), name=path.name,
+                    seconds=info["seconds"], action=" → ".join(actions), replace=replacement)
+
+
+def discover(cfg):
+    from vhs_studio.data import preferences
+    source = Path(cfg["source"]).resolve()
+    jobs, errors = [], []
+    for path in recording_paths(cfg, check=check_cancel):
+        try:
+            job = inspect_recording(cfg, source, path, probe)
+            if job and not preferences.is_complete(cfg,job):
                 jobs.append(job)
-                emit("scan", count=len(jobs), name=name)
-            except Exception as exc:
-                errors.append(f"{name}: {exc}")
+                emit("scan", count=len(jobs), name=path.name)
+        except Exception as exc:
+            errors.append(f"{path.name}: {exc}")
     jobs.sort(key=lambda j: (bool(j["replace"]), Path(j["path"]).stat().st_size if j["replace"] else j["name"]))
     return (jobs[:cfg["limit"]] if cfg["limit"] else jobs), errors
 
@@ -302,7 +368,9 @@ def validate(info, target, factor=1):
         command([FFMPEG,"-v","error","-xerror","-ss",point,"-i",target,"-t",1.5,"-f","null","NUL"])
     return out
 
-def publish(transfers, guards, logdir):
+def publish(transfers, guards, logdir, *, check_paths=None):
+    if check_paths:
+        check_paths()
     for path,state in guards:
         if identity(path) != state:
             raise RuntimeError(f"Quelle wurde während der Bearbeitung geändert: {path}")
@@ -398,10 +466,15 @@ def export_ocr(db,logdir):
 def process_job(cfg,job,logdir,db):
     output = Path(cfg["output"]).resolve()
     path,actual = Path(job["path"]),Path(job["input"])
-    info = probe(actual)
+    confirmed=job.get('_source_identities')
+    if confirmed is not None:
+        check_startup_output(cfg,output)
     guards = [(actual,identity(actual))]
     if actual!=path:
         guards.append((path,identity(path)))
+    if confirmed is not None and any(confirmed.get(str(p.resolve())) != list(state) for p,state in guards):
+        raise ValueError(f"{path.name}: {translate(cfg.get('language', 'en'), 'startup.changed_after_check')}")
+    info = probe(actual)
     relative = Path(job["relative"])
     stem = STAGE.sub("",path.stem)
     profile = cfg.get("output_profile", "restoration")
@@ -465,7 +538,18 @@ def process_job(cfg,job,logdir,db):
                         metadata_moves.append((library_store.identity(dest),backup))
                     if not prepared.resolve().is_relative_to(tmp.resolve()) and prepared.suffix.lower() in EXTENSIONS:
                         metadata_moves.append((library_store.identity(prepared),dest))
-            publish(transfers,guards,logdir)
+            if confirmed is None:
+                publish(transfers,guards,logdir)
+            else:
+                def check_paths():
+                    check_startup_path(cfg,path)
+                    if job['replace']:
+                        check_startup_path(cfg,actual,original=True)
+                    for prepared,dest,backup in transfers:
+                        for location in (prepared,dest,backup):
+                            if location is not None:
+                                check_startup_output(cfg,location)
+                publish(transfers,guards,logdir,check_paths=check_paths)
             current=next(dest for prepared,dest,_ in transfers if prepared==current)
             for dest,checksum in hashes:
                 if sha(dest)!=checksum:
@@ -485,113 +569,248 @@ def process_job(cfg,job,logdir,db):
             ocr_scan(current,probe(current),db)
     return str(current)
 
+class ProcessingBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def processing_lock(lockpath):
+    import msvcrt
+
+    with lockpath.open("a+b") as lock:
+        # Windows can lock the first byte even on an empty file.
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError as error:
+            raise ProcessingBusy("Der Ordner wird bereits bearbeitet. Nach Abschluss des laufenden Jobs erneut starten.") from error
+        yield
+
+
+def locked_items(items, lockpath, streaming, errors):
+    for item in items:
+        # Wait for the next candidate outside the lock. The caller closes this generator on exit.
+        try:
+            with processing_lock(lockpath) if streaming else nullcontext():
+                yield item
+        except ProcessingBusy as error:
+            if str(error) not in errors:
+                errors.append(str(error))
+
+
+def process_batch(cfg, items, pause_file, notify, recheck_errors):
+    from vhs_studio.data import preferences
+
+    streaming=cfg.get("startup_queue", False)
+    output=Path(cfg["output"]).resolve()
+    if streaming:
+        check_startup_output(cfg,output)
+    output.mkdir(parents=True,exist_ok=True)
+    if cfg['archive']:
+        archive_layout.initialize(output)
+    logdir=archive_layout.data_folder(output)
+    if streaming:
+        check_startup_output(cfg,logdir)
+    logdir.mkdir(parents=True,exist_ok=True)
+    lockpath=Path(cfg["source"])/".bearbeitung.lock" if cfg["archive"] else logdir/".lauf.lock"
+    limit=cfg["limit"] if streaming else 0
+    count=failed=0
+    with ExitStack() as batch:
+        if not streaming:
+            batch.enter_context(processing_lock(lockpath))
+        with processing_lock(lockpath) if streaming else nullcontext():
+            db=batch.enter_context(closing(sqlite3.connect(logdir/"VHS-Studio.sqlite3")))
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,input TEXT,output TEXT,finished TEXT,details TEXT);
+            CREATE TABLE IF NOT EXISTS ocr_videos(id INTEGER PRIMARY KEY,path TEXT,size INTEGER,mtime_ns INTEGER,next_second INTEGER,done INTEGER,UNIQUE(path,size,mtime_ns));
+            CREATE TABLE IF NOT EXISTS ocr_stamps(video INTEGER,second REAL,date TEXT,raw TEXT,PRIMARY KEY(video,second,date));
+            CREATE TABLE IF NOT EXISTS ocr_scans(video INTEGER,fps REAL,next_sample INTEGER DEFAULT 0,done INTEGER DEFAULT 0,PRIMARY KEY(video,fps));
+            """)
+        with closing(locked_items(items,lockpath,streaming,recheck_errors)) as ready:
+            for job, confirmed in ready:
+                if STOP_FILE.exists() or pause_file.exists():
+                    break
+                if streaming:
+                    try:
+                        check_startup_path(cfg,Path(job['path']))
+                        if job['replace']:
+                            check_startup_path(cfg,Path(job['input']),original=True)
+                        sources=source_identities(job)
+                        if any(confirmed.get(path) != state for path,state in sources.items()):
+                            raise ValueError(f"{job['name']}: {translate(cfg.get('language', 'en'), 'startup.changed_after_check')}")
+                        if job['replace']:
+                            source=Path(cfg['source'])
+                            original=archive_layout.original(source, Path(job['relative']), STAGE.sub('',Path(job['path']).stem))
+                            if original != Path(job['input']).resolve():
+                                raise ValueError(f"{job['name']}: {translate(cfg.get('language', 'en'), 'startup.changed_after_check')}")
+                        if preferences.is_complete(cfg,job):
+                            continue
+                    except (OSError,ValueError) as error:
+                        recheck_errors.append(str(error))
+                        continue
+                    if count == 0:
+                        notify('notification.vhs_studio_auto_start_began' if cfg.get('startup') else 'notification.vhs_studio_restoration_started',
+                               translate(cfg.get('language','en'), 'notification.the_scheduled_video_batch_has_started'))
+                    emit("job",index=count,total=count+1,name=job["name"],recording=job)
+                else:
+                    emit("job",index=count,total=len(cfg["jobs"]),name=job["name"])
+                index=count
+                count+=1
+                try:
+                    if not streaming:
+                        sources=source_identities(job)
+                        if preferences.is_complete(cfg,job):
+                            emit("result",index=index,status="Fertig",detail="Bereits geprüft und abgeschlossen.")
+                            continue
+                    key=preferences.completion_key(cfg,job,source_identities=sources)
+                    dest=process_job(cfg,dict(job,_source_identities=sources) if streaming else job,logdir,db)
+                    if streaming:
+                        db.commit()
+                    row=db.execute('SELECT details FROM runs WHERE input=? AND output=? ORDER BY rowid DESC LIMIT 1',(job['path'],dest)).fetchone()
+                    outputs=[dest]
+                    if row:
+                        outputs += [item['path'] for item in json.loads(row[0]).get('files',[])]
+                    preferences.record_success(cfg,job,outputs,key=key,source_identities=sources)
+                    emit("result",index=index,status="Fertig",detail=dest)
+                except InterruptedError:
+                    emit("result",index=index,status="Abgebrochen",detail="Temporäre Ausgabe verworfen.")
+                    break
+                except Exception as exc:
+                    failed+=1
+                    if streaming:
+                        with closing(preferences._completion_database()) as pending_db, pending_db:
+                            pending_db.execute('UPDATE startup_pending SET last_failure=? WHERE profile=? AND path=?',
+                                               (time.time(),preferences.startup_profile_key(cfg),job['path']))
+                    emit("result",index=index,status="Fehler",detail=str(exc))
+                finally:
+                    if streaming and db.in_transaction:
+                        db.rollback()
+                if limit and count >= limit:
+                    break
+        if cfg["ocr"] and (not streaming or count):
+            try:
+                with processing_lock(lockpath) if streaming else nullcontext():
+                    export_ocr(db,logdir)
+            except ProcessingBusy as error:
+                recheck_errors.append(str(error))
+    return count, failed, logdir
+
+
+def source_identities(job):
+    from vhs_studio.data import preferences
+
+    identities = (preferences.file_identity(path) for path in {job['input'],job['path']})
+    return {item[0]:item[1:] for item in identities}
+
+
 def worker(config,event_file):
     global EVENTS, JOB_EVENTS, STOP_FILE, OCR_RATE, OCR_PROFILE, POLICY, _POLICY_REPORTED, FFMPEG, FFPROBE
-    import psutil
     EVENTS=open(event_file,"a",encoding="utf8",buffering=1)
     JOB_EVENTS=None
     cfg=json.loads(Path(config).read_text("utf8"))
     language = cfg.get('language', 'en')
+
     def notify(title_key, body):
         if not cfg.get('scan_only') and cfg.get('notifications',True):
             from vhs_studio.runtime.notifications import send
             send(translate(language, title_key), body)
-    STOP_FILE=Path(config).parent/"stop"
+
+    def dependency_progress(name,current,total):
+        check_cancel()
+        emit('progress',progress=current/max(total,1),label=f'Komponenten laden · {name} · {current/1e6:.1f}/{total/1e6:.1f} MB')
+
+    STOP_FILE=stop_file=Path(config).parent/"stop"
+    pause_file=stop_file.with_name("pause")
     OCR_RATE=float(cfg.get("ocr_rate",1.0))
     from vhs_studio.jobs.work_policy import WorkPolicy
     POLICY=WorkPolicy(cfg,Path(config).parent)
     _POLICY_REPORTED=None
-    POLICY.refresh()
-    if OCR_RATE not in (.25,.5,1,2,4):
-        raise ValueError("Ungültiges OCR-Raster.")
     try:
+        if OCR_RATE not in (.25,.5,1,2,4):
+            raise ValueError("Ungültiges OCR-Raster.")
         from vhs_studio.ocr.ocr_options import normalize
         OCR_PROFILE=normalize(cfg.get('ocr_profile'))
         from vhs_studio.jobs.local_jobs import register
         record, JOB_EVENTS = register(config, event_file)
         emit("registered",job_id=record["id"])
         refresh_policy()
-        notify('notification.vhs_studio_auto_start_began' if cfg.get('startup') else 'notification.vhs_studio_restoration_started', translate(language, 'notification.the_scheduled_video_batch_has_started'))
-        def dependency_progress(name,current,total):
-            check_cancel()
-            emit('progress',progress=current/max(total,1),label=f'Komponenten laden · {name} · {current/1e6:.1f}/{total/1e6:.1f} MB')
-        runtime.prepare(cfg,dependency_progress)
+        streaming=cfg.get('startup_queue', False)
+        runtime.prepare(dict(cfg,scan_only=True) if streaming else cfg,dependency_progress)
         FFMPEG=runtime.asset('media','bin/ffmpeg.exe')
         FFPROBE=runtime.asset('media','bin/ffprobe.exe')
-        jobs,errors=discover(cfg) if cfg.get("scan_only") else (cfg["jobs"],[])
         if cfg.get("scan_only"):
+            jobs,errors=discover(cfg)
             emit("plan",jobs=jobs,errors=errors)
             return
-        output=Path(cfg["output"]).resolve()
-        output.mkdir(parents=True,exist_ok=True)
-        if cfg['archive']:
-            archive_layout.initialize(output)
-        logdir=archive_layout.data_folder(output)
-        logdir.mkdir(parents=True,exist_ok=True)
-        import msvcrt
-        lockpath=Path(cfg["source"])/".bearbeitung.lock" if cfg["archive"] else logdir/".lauf.lock"
-        with lockpath.open("a+b") as lock:
-            lock.seek(0)
-            if not lock.read(1):
-                lock.write(bytes([0]));lock.flush()
-            lock.seek(0)
-            try:
-                msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-            except OSError:
-                raise RuntimeError("Der Ordner wird bereits bearbeitet. Nach Abschluss des laufenden Jobs erneut starten.")
-            with closing(sqlite3.connect(logdir/"VHS-Studio.sqlite3")) as db:
-                db.executescript("""
-                CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,input TEXT,output TEXT,finished TEXT,details TEXT);
-                CREATE TABLE IF NOT EXISTS ocr_videos(id INTEGER PRIMARY KEY,path TEXT,size INTEGER,mtime_ns INTEGER,next_second INTEGER,done INTEGER,UNIQUE(path,size,mtime_ns));
-                CREATE TABLE IF NOT EXISTS ocr_stamps(video INTEGER,second REAL,date TEXT,raw TEXT,PRIMARY KEY(video,second,date));
-                CREATE TABLE IF NOT EXISTS ocr_scans(video INTEGER,fps REAL,next_sample INTEGER DEFAULT 0,done INTEGER DEFAULT 0,PRIMARY KEY(video,fps));
-                """)
-                failed=0
-                paused=False
-                for index,job in enumerate(jobs):
-                    if STOP_FILE.exists():
-                        emit("cancelled")
-                        break
-                    if (Path(config).parent/"pause").exists():
-                        emit("paused",next_index=index,remaining=len(jobs)-index)
-                        paused=True
-                        break
-                    emit("job",index=index,total=len(jobs),name=job["name"])
-                    try:
-                        from vhs_studio.data import preferences
-                        source_identities={str(Path(job[field]).resolve()):preferences.file_identity(job[field])[1:]
-                                           for field in ('input','path')}
-                        key=preferences.completion_key(cfg,job,source_identities=source_identities)
-                        if preferences.is_complete(cfg,job):
-                            emit("result",index=index,status="Fertig",detail="Bereits geprüft und abgeschlossen.")
-                            continue
-                        dest=process_job(cfg,job,logdir,db)
-                        row=db.execute('SELECT details FROM runs WHERE input=? AND output=? ORDER BY rowid DESC LIMIT 1',(job['path'],dest)).fetchone()
-                        outputs=[dest]
-                        if row:
-                            outputs += [item['path'] for item in json.loads(row[0]).get('files',[])]
-                        preferences.record_success(cfg,job,outputs,key=key,source_identities=source_identities)
-                        emit("result",index=index,status="Fertig",detail=dest)
-                    except InterruptedError:
-                        emit("result",index=index,status="Abgebrochen",detail="Temporäre Ausgabe verworfen.")
-                        emit("cancelled")
-                        break
-                    except Exception as exc:
-                        failed+=1
-                        emit("result",index=index,status="Fehler",detail=str(exc))
-                if cfg["ocr"]:
-                    export_ocr(db,logdir)
-                if paused:
-                    notify('notification.vhs_studio_batch_paused', translate(language, 'notification.completed_video_saved_remaining_recordings_can'))
-                elif not STOP_FILE.exists():
-                    emit("done",total=len(jobs),failed=failed,output=str(output))
-                    notify('notification.vhs_studio_batch_complete', translate(language, 'notification.count_successful_failed_failed_the_scheduled', count=len(jobs) - failed, failed=failed))
-                else:
-                    notify('notification.vhs_studio_batch_cancelled', translate(language, 'notification.completed_outputs_have_been_kept'))
-                shutil.copyfile(event_file,logdir/("Lauf-"+time.strftime("%Y%m%d-%H%M%S")+".jsonl"))
+        with ExitStack() as stack:
+            scan=None
+            recheck_errors=[]
+            logdir=None
+            count=failed=0
+            if streaming:
+                from vhs_studio.jobs.startup_queue import StartupQueue
+                scan=stack.enter_context(StartupQueue(cfg, lambda: stop_file.exists() or pause_file.exists(), refresh_policy))
+                items=iter(scan)
+                first=next(items,None)
+                if first is not None and not STOP_FILE.exists() and not pause_file.exists():
+                    if cfg.get('startup'):
+                        from vhs_studio.data.preferences import log_startup
+                        log_startup(state='processing', job_id=record['id'])
+                    runtime.prepare(cfg,dependency_progress)
+                    count,failed,logdir=process_batch(cfg,chain((first,),items),pause_file,notify,recheck_errors)
+                scan.finish()
+            else:
+                notify('notification.vhs_studio_auto_start_began' if cfg.get('startup') else 'notification.vhs_studio_restoration_started',
+                       translate(language, 'notification.the_scheduled_video_batch_has_started'))
+                items=((job,None) for job in cfg["jobs"])
+                count,failed,logdir=process_batch(cfg,items,pause_file,notify,recheck_errors)
+        scan_report={}
+        if scan and not scan.stopped():
+            missing,changed=scan.missing,scan.changed
+            errors=scan.errors+recheck_errors
+            scan_report=dict(scan_complete=scan.complete,scan_errors=errors,missing_outputs=missing,changed_outputs=changed)
+            for error in errors:
+                emit("warning",message=error)
+            for output in missing:
+                emit("warning",message=translate(language,'startup.output_missing',path=output))
+            for output in changed:
+                emit("warning",message=translate(language,'startup.output_changed',path=output))
+        elif scan:
+            missing,changed,errors=[],[],[]
+            scan_report=dict(scan_complete=False,scan_errors=[],missing_outputs=[],changed_outputs=[])
+            if pause_file.exists() and cfg['limit'] and count >= cfg['limit']:
+                scan_report['scan_interrupted']=True
+        if STOP_FILE.exists():
+            emit("cancelled")
+            notify('notification.vhs_studio_batch_cancelled', translate(language, 'notification.completed_outputs_have_been_kept'))
+        elif pause_file.exists() and not (streaming and cfg['limit'] and count >= cfg['limit']):
+            emit("paused",next_index=count,remaining=0 if streaming else len(cfg["jobs"])-count)
+            notify('notification.vhs_studio_batch_paused', translate(language, 'notification.completed_video_saved_remaining_recordings_can'))
+        else:
+            total=count if streaming else len(cfg["jobs"])
+            emit("done",total=total,failed=failed,output=cfg["output"],**scan_report)
+            if scan and not scan_report.get('scan_interrupted') and (not scan_report['scan_complete'] or errors or missing or changed):
+                notice=translate(language,'startup.check_incomplete')
+                if missing:
+                    notice=translate(language,'startup.output_missing',path=missing[0])
+                elif changed:
+                    notice=translate(language,'startup.output_changed',path=changed[0])
+                notify('preferences.vhs_studio_auto_start_failed', notice)
+            elif scan and not total:
+                notify('preferences.vhs_studio_auto_start_complete',
+                       translate(language,'preferences.no_pending_recordings_for_this_batch'))
+            else:
+                notify('notification.vhs_studio_batch_complete',
+                       translate(language, 'notification.count_successful_failed_failed_the_scheduled', count=total-failed, failed=failed))
+        if logdir is not None and not (scan and scan.stopped()):
+            shutil.copyfile(event_file,logdir/("Lauf-"+time.strftime("%Y%m%d-%H%M%S")+".jsonl"))
+    except InterruptedError:
+        emit("cancelled")
+        notify('notification.vhs_studio_batch_cancelled', translate(language, 'notification.completed_outputs_have_been_kept'))
     except BaseException as exc:
         emit("fatal",message=str(exc))
-        notify('notification.vhs_studio_batch_failed', str(exc))
+        if not cfg.get('startup_queue'):
+            notify('notification.vhs_studio_batch_failed', str(exc))
         raise
     finally:
         POLICY=None

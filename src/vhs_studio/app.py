@@ -939,6 +939,12 @@ class Studio(ctk.CTk):
         elif kind == 'job':
             self.publishing = False
             self.stop_button.configure(state='normal')
+            if 'recording' in event:
+                job=event['recording']
+                self.plan.append(job)
+                seconds=int(job['seconds'])
+                self.tree.insert('', 'end', iid=str(event['index']),
+                                 values=(job['name'], f'{seconds//60}:{seconds%60:02d}', self.t(job['action']), ''))
             self.tree.set(str(event['index']), 'status', self.t('job_observer.running'))
             self.tree.see(str(event['index']))
             self.status.configure(text=event['name'])
