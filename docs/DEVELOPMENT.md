@@ -95,6 +95,12 @@ subdirectories inside the payload. The launcher validates extraction paths and
 creates their parent directories before writing files. It starts the root entry
 point for GUI, workers, dependency setup, CLI and MCP.
 
+With the source launcher, a registered restoration can keep using its original
+versioned payload and job directory while the GUI updates. The new GUI observes
+the same job ID. Leave those payloads and shared job data readable by both
+versions until their workers finish. Incompatible shared schema migrations
+require an idle update.
+
 Build output goes to `bootstrap-dist/`. Dependency setup and component downloads
 are refused with `VHS_STUDIO_OFFLINE=1`; already prepared components still work.
 The source-only assets are distinct from a fully offline bundle. Third-party

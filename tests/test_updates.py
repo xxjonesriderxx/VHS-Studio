@@ -190,13 +190,16 @@ class UpdateTests(unittest.TestCase):
                 assert original.read_bytes()==blob
                 assert original.with_name('original.exe.previous').read_bytes()==b'ORIGINAL DUMMY'
                 original.write_bytes(b'ORIGINAL DUMMY')
-                with patch.object(sys,'executable',str(staged)),patch.object(updates.subprocess,'Popen',side_effect=OSError('simulated launch failure')):
-                    try:
-                        updates.apply(request)
-                        raise AssertionError('Expected launch failure')
-                    except OSError:
-                        pass
+                data['restart_args'] = ['--observe-job', '1'*32]
+                request.write_text(json.dumps(data))
+                with patch.object(sys,'executable',str(staged)), patch.object(
+                        updates.subprocess,'Popen',side_effect=[OSError('simulated launch failure'), None]) as launch:
+                    updates.apply(request)
+                    self.assertEqual(launch.call_args.args[0][1:],
+                                     [*data['restart_args'], '--skip-update', '--update-failed'])
                 assert original.read_bytes()==b'ORIGINAL DUMMY'
+                self.assertFalse(json.loads((root/'update-result.json').read_text('utf8'))['ok'])
+                self.assertFalse(list(root.glob('*.update')))
                 release['assets'][0]['digest']='sha256:'+('0'*64)
                 info=updates.latest()
                 try:

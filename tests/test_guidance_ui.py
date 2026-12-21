@@ -229,6 +229,41 @@ class GuidanceUi(unittest.TestCase):
                 self.assertEqual(saved[0]['corners'],dict(w=.5,h=.5))
             finally:dispose(ui)
 
+    def test_update_hands_off_registered_bootstrap_job(self):
+        from vhs_studio.runtime import app_updates
+
+        job_id = 'a'*32
+        record = dict(id=job_id, running=True, live_update=True)
+        with (patch.object(app.preferences, 'load', return_value={'guidance_enabled':False}),
+              patch.object(app.preferences, 'save'), patch('vhs_studio.automation.register_instance'),
+              patch.object(app.Studio, 'focus_force'),
+              patch.dict(app.os.environ, {'VHS_STUDIO_BOOTSTRAP':'1'}),
+              patch('vhs_studio.jobs.local_jobs.list_recent', return_value=[record]),
+              patch.object(app_updates, 'other_instances', return_value=False),
+              patch.object(app_updates, 'needs_elevation', return_value=False),
+              patch.object(app_updates, 'launch_helper', return_value='started') as launch):
+            ui = app.Studio()
+            try:
+                ui.proc = object()
+                self.assertTrue(ui.jobs_block_update(refresh_jobs=True))
+                ui.active_job_id = job_id
+                ui.observed_records = [record]
+                self.assertFalse(ui.jobs_block_update(refresh_jobs=True))
+                ui.scanning = True
+                self.assertTrue(ui.jobs_block_update(refresh_jobs=True))
+                ui.scanning = False
+                ui.update_info = dict(version='2027-01-01')
+                ui.update_result = ('ready', Path('staged.exe'))
+                with patch.object(ui, 'destroy') as destroy:
+                    ui.poll_update()
+                self.assertEqual(launch.call_args.kwargs['restart_args'], ['--observe-job', job_id])
+                self.assertTrue(launch.call_args.kwargs['can_apply']())
+                destroy.assert_called_once()
+                self.assertIsNotNone(ui.proc)
+            finally:
+                ui.proc = None
+                dispose(ui)
+
     def test_main_and_dialog_use_cassette_icon(self):
         with patch.object(app.preferences,'load',return_value={'guidance_enabled':False}), \
              patch.object(app.preferences,'save'),patch('vhs_studio.automation.register_instance'), \

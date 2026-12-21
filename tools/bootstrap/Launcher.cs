@@ -84,7 +84,8 @@ internal static class Launcher
     [STAThread]
     private static int Main(string[] args)
     {
-        interactive = args.Length == 0;
+        interactive = args.Length == 0 || Array.IndexOf(args, "--observe-job") >= 0 ||
+                      Array.IndexOf(args, "--skip-update") >= 0;
         try
         {
             if (!Environment.Is64BitOperatingSystem)
@@ -536,6 +537,11 @@ internal static class Launcher
         var a = new List<string>();
         a.Add(Path.Combine(app, "app.py")); a.AddRange(args);
         var info = StartInfo(python, a.ToArray());
+        if (Array.IndexOf(args, "--autostart") >= 0)
+        {
+            // The tray and job live in Python; release this launcher for updates.
+            using (var p = Process.Start(info)) { return 0; }
+        }
         if (interactive)
         {
             using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode; }

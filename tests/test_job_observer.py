@@ -136,6 +136,19 @@ class JobObserverTests(unittest.TestCase):
         try:self.wait(ui,lambda:ui.observed_job_id==second.name)
         finally:dispose(ui)
 
+    def test_update_reopens_the_requested_job_if_it_finished_during_restart(self):
+        finished,_ = self.job()
+        self.events(finished, dict(event='done', total=1, failed=0))
+        self.job('b', 20)
+        ui = app.Studio(observe_job=finished.name)
+        try:
+            self.wait(ui, lambda:ui.observed_view is not None)
+            self.assertEqual(ui.observed_job_id, finished.name)
+            self.assertEqual(ui.progress.get(), 1)
+            self.assertEqual(ui.tree.set('0','status'), 'Fertig')
+        finally:
+            dispose(ui)
+
     def test_returning_to_own_job_keeps_selection_and_translates_saved_view(self):
         ui=app.Studio();ui.update()
         try:

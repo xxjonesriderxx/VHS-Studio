@@ -82,6 +82,8 @@ def view(record, language='de'):
         status=current.get('name',task)+' · '+state,
         detail=progress.get('label') or ending.get('message') or state,
         log=log,progress=value,indeterminate=running and not progress,running=running,
+        work_mode=(record.get('policy') or {}).get('mode', cfg.get('cpu_mode')),
+        can_set_policy=running and kind=='processing',
         publishing=running and progress.get('label')=='Prüfsumme und Ablage',
         can_pause=running and kind=='processing' and not record.get('pause_requested'),
         can_cancel=running and not record.get('stop_requested'))

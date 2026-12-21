@@ -290,6 +290,9 @@ def _restart(target, args):
 
 def apply(request_path):
     """Runs in the downloaded EXE while the old app exits. Never terminates jobs."""
+    import shutil
+    import uuid
+
     request=Path(request_path).resolve()
     data=json.loads(request.read_text('utf8'))
     source=running_executable();target=Path(data['target']).resolve()
@@ -304,34 +307,46 @@ def apply(request_path):
         raise ValueError('Application changed while update was being staged')
     backup=target.with_name(target.name+'.previous')
     log=request.parent/'update-result.json'
-    # Wait for the old application and its one-file bootloader to release it.
-    for attempt in range(120):
-        try:
-            if digest(target)!=data['old_sha256']:
-                raise RuntimeError('Application changed before update installation')
-            if backup.exists():
-                backup.unlink()
-            target.rename(backup)
-            break
-        except PermissionError:
-            time.sleep(1)
-    else:
-        log.write_text(json.dumps(dict(ok=False,error='Application is still in use or its folder is read-only; existing app was retained.')))
-        return
+    suffix = '.'+uuid.uuid4().hex+'.update'
+    tmp = target.with_name(target.name+suffix)
+    saved = backup.with_name(backup.name+suffix)
+    restart_args = data.get('restart_args', [])
+    replaced = False
     try:
-        import shutil,uuid
-        tmp=target.with_name(target.name+'.'+uuid.uuid4().hex+'.update')
         shutil.copyfile(source,tmp)
         if digest(tmp)!=data['new_sha256']:
             raise ValueError('Replacement integrity check failed')
-        tmp.replace(target)
-        _restart(target, data.get('restart_args', []))
-        log.write_text(json.dumps(dict(ok=True,version=VERSION)))
-    except BaseException:
-        if target.exists():
-            target.unlink()
-        backup.rename(target)
-        raise
+        shutil.copyfile(target,saved)
+        if digest(saved)!=data['old_sha256']:
+            raise RuntimeError('Application changed while the backup was being made')
+        saved.replace(backup)
+        # Replace in one operation after Windows releases the old launcher.
+        for attempt in range(120):
+            if digest(target)!=data['old_sha256']:
+                raise RuntimeError('Application changed before update installation')
+            try:
+                tmp.replace(target)
+                replaced = True
+                break
+            except PermissionError:
+                if attempt == 119:
+                    raise
+                time.sleep(1)
+        _restart(target, restart_args)
+    except (OSError,ValueError,RuntimeError) as error:
+        try:
+            if replaced:
+                if digest(target)==data['new_sha256'] and digest(backup)==data['old_sha256']:
+                    backup.replace(target)
+            if target.is_file() and digest(target)==data['old_sha256']:
+                _restart(target, [*restart_args, '--skip-update', '--update-failed'])
+        finally:
+            _write_status(log, ok=False, error=str(error))
+        return
+    finally:
+        tmp.unlink(missing_ok=True)
+        saved.unlink(missing_ok=True)
+    _write_status(log, ok=True, version=VERSION)
 
 def _launcher_ancestors(target):
     import psutil

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from vhs_studio.paths import resource_root, entry_command
 HERE = resource_root()
 if getattr(sys, 'frozen', False):
@@ -121,7 +122,7 @@ class Tooltip:
 
 class Studio(ctk.CTk):
 
-    def __init__(self):
+    def __init__(self, *, observe_job=None):
         from vhs_studio.ui.app_identity import initialize, install
         initialize()
         super().__init__()
@@ -157,12 +158,12 @@ class Studio(ctk.CTk):
         self.preview_dialog = None
         self.run_warnings = []
         from vhs_studio.jobs.local_jobs import JobSnapshotReader
-        self.observed_job_id=None
+        self.observed_job_id=observe_job
         self.observed_records=[]
         self.observed_view=None
         self.job_labels={}
         self.local_view=None
-        self.auto_observe=True
+        self.auto_observe=observe_job is None
         self.next_job_refresh=0
         self.job_snapshots=JobSnapshotReader(lambda:job_observer.snapshot(self.observed_job_id))
         self.legacy_reader=JobSnapshotReader()
@@ -449,6 +450,13 @@ class Studio(ctk.CTk):
         return 'full' if self.cpu.get()==self.t('ui.finish_quickly') else 'background'
 
     def policy_changed(self, value=None):
+        if self.observed_view:
+            from vhs_studio.jobs import local_jobs
+            try:
+                local_jobs.set_policy(self.observed_job_id, mode=self.work_mode())
+            except (OSError,ValueError,KeyError) as error:
+                messagebox.showerror(self.t('ui.work_policy'),str(error),parent=self)
+            return
         if self.proc and not self.scanning:
             from vhs_studio.jobs import local_jobs
             try:
@@ -613,6 +621,7 @@ class Studio(ctk.CTk):
             safe=not self.observed_view['publishing']
             self.pause_button.configure(state='normal' if safe and self.observed_view['can_pause'] else 'disabled')
             self.stop_button.configure(state='normal' if safe and self.observed_view['can_cancel'] else 'disabled')
+            self.cpu.configure(state='normal' if self.observed_view['can_set_policy'] else 'disabled')
 
     def text_dialog(self, title, text):
         dialog = protect_window(ctk.CTkToplevel(self))
@@ -731,7 +740,8 @@ class Studio(ctk.CTk):
             self.local_view=dict(rows=[(key,self.tree.item(key)['values']) for key in self.tree.get_children()],
                 title=self.queue_title.cget('text'),status=self.status.cget('text'),detail=self.detail.cget('text'),
                 log=self.log.get('1.0','end-1c'),progress=self.progress.get(),start=self.start_button.cget('state'),
-                selection=self.tree.selection(),scroll=self.tree.yview(),horizontal=self.tree.xview())
+                selection=self.tree.selection(),scroll=self.tree.yview(),horizontal=self.tree.xview(),
+                cpu_mode=self.work_mode())
         self.observed_job_id=record['id']
         current=job_observer.view(record,self.language)
         changed=(self.observed_view or {}).get('output')!=current['output']
@@ -754,6 +764,7 @@ class Studio(ctk.CTk):
                 self.tree.yview_moveto(scroll[0])
             self.observed_rows=(record['id'],rows)
         self.observed_view=current
+        self.cpu.set(self.t('ui.finish_quickly' if current['work_mode']=='full' else 'ui.in_the_background'))
         self.queue_title.configure(text=self.t('ui.background_job'))
         self.job_context.configure(text=self.t('ui.viewing_a_background_job_select_my')+'\n'+self.t('ui.destination_2')+current['output'])
         self.status.configure(text=self.t(current['status']))
@@ -784,6 +795,8 @@ class Studio(ctk.CTk):
             self.log.configure(state='normal');self.log.delete('1.0','end')
             self.log.insert('1.0',saved['log']);self.log.configure(state='disabled')
             self.start_button.configure(state=saved['start'])
+            self.cpu.set(self.t('ui.finish_quickly' if saved['cpu_mode']=='full' else 'ui.in_the_background'))
+        self.cpu.configure(state='normal')
         for widget in self.options:widget.configure(state='normal')
         if self.mode.get()==self.t('ui.update_family_archive'):
             self.output.configure(state='disabled');self.output_button.configure(state='disabled')
@@ -889,7 +902,9 @@ class Studio(ctk.CTk):
             raise ValueError(self.t('ui.please_close_the_preview_window_first'))
         self.active_job_id = None
         self.run_warnings = []
-        self.temp = Path(tempfile.mkdtemp(prefix='VHS-Studio-'))
+        from vhs_studio.jobs import local_jobs
+        self.temp = Path(tempfile.mkdtemp(prefix='VHS-Studio-')) if scan else local_jobs.root()/uuid.uuid4().hex
+        self.temp.mkdir(parents=True, exist_ok=True)
         self.events = self.temp / 'events.jsonl'
         self.events.touch()
         self.offset = 0
@@ -903,8 +918,12 @@ class Studio(ctk.CTk):
         self.run_config = cfg
         args = entry_command()
         args += ['--worker', str(config), str(self.events)]
-        self.stderr = (self.temp / 'error.log').open('w', encoding='utf8')
-        self.proc = subprocess.Popen(args, stdout=self.stderr, stderr=self.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            with (self.temp / 'error.log').open('w', encoding='utf8') as error:
+                self.proc = subprocess.Popen(args, stdout=error, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError:
+            shutil.rmtree(self.temp, ignore_errors=True)
+            raise
         for option in self.options:
             option.configure(state='disabled')
         self.scan_button.configure(state='disabled')
@@ -1052,7 +1071,6 @@ class Studio(ctk.CTk):
                         pass
                 if not self.scanning:
                     self.load_stamps()
-                self.stderr.close()
                 self.proc = None
                 for option in self.options:
                     option.configure(state='normal')
@@ -1064,7 +1082,8 @@ class Studio(ctk.CTk):
                 self.stop_button.configure(state='disabled')
                 self.pause_button.configure(state='disabled')
                 self.publishing = False
-                shutil.rmtree(self.temp, ignore_errors=True)
+                if self.scanning:
+                    shutil.rmtree(self.temp, ignore_errors=True)
                 self.sync_controls()
             for tree,label in ((self.tree,self.empty_queue),):
                 if tree.get_children():
@@ -1262,7 +1281,7 @@ class Studio(ctk.CTk):
             upscale_model=self.upscale_model.get(), output_profile=self.selected_output_profile(),
             ocr_profile=self.ocr_profile,
             limit=self.limit.get() if self.scope.get()==self.t('ui.limit_the_number') else '0', max_files=self.limit.get(), rate=round(self.rate.get()),
-            cpu_mode=self.work_mode())
+            cpu_mode=self.local_view['cpu_mode'] if self.local_view else self.work_mode())
 
     def restore_settings(self, saved):
         if not saved:
@@ -1349,14 +1368,18 @@ class Studio(ctk.CTk):
         threading.Thread(target=check,daemon=True).start()
         self.schedule_update_poll(500)
 
-    def jobs_block_update(self):
-        return self.proc or any(row.get('running') for row in self.observed_records)
+    def jobs_block_update(self, *, refresh_jobs=False):
+        from vhs_studio.jobs import local_jobs
+        records = local_jobs.list_recent(1, include_running=True) if refresh_jobs else self.observed_records
+        bootstrap = os.environ.get('VHS_STUDIO_BOOTSTRAP') == '1' and not getattr(sys, 'frozen', False)
+        if self.proc and (self.scanning or not bootstrap or not any(
+                row['id'] == self.active_job_id and row.get('live_update') for row in records)):
+            return True
+        return any(row.get('running') and not (bootstrap and row.get('live_update')) for row in records)
 
     def update_blocker(self, *, refresh_jobs=False):
-        from vhs_studio.jobs import local_jobs
         from vhs_studio.runtime import app_updates
-        if self.jobs_block_update() or (refresh_jobs and any(
-                row.get('running') for row in local_jobs.list_recent(1, include_running=True))):
+        if self.jobs_block_update(refresh_jobs=refresh_jobs):
             return 'ui.update_ready_waiting_for_active_tasks'
         if self.tape_card.dirty():
             return 'ui.update_wait_for_notes'
@@ -1432,9 +1455,16 @@ class Studio(ctk.CTk):
                     self.render_update()
                     return
                 self.save_settings()
+                job_id = self.active_job_id if self.proc else self.observed_job_id
+                if not job_id:
+                    from vhs_studio.jobs import local_jobs
+                    job_id = next((row['id'] for row in local_jobs.list_recent(1, include_running=True)
+                                   if row.get('running') and row.get('live_update')), None)
                 outcome = app_updates.launch_helper(
                     payload, self.update_info, elevate=elevate, language=self.language,
-                    can_apply=lambda: self.update_blocker(refresh_jobs=True) is None)
+                    restart_args=['--observe-job', job_id] if job_id else None,
+                    can_apply=lambda: self.update_blocker(refresh_jobs=True) is None
+                    and (not self.proc or self.active_job_id == job_id))
                 if outcome == 'cancelled':
                     self.update_result = ('deferred', None)
                     self.render_update()
@@ -1599,7 +1629,12 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('VHSStudio.Portable')
     except Exception:
         pass
-    Studio().mainloop()
+    observe_job = next((value for flag,value in zip(sys.argv, sys.argv[1:]) if flag=='--observe-job'), None)
+    studio = Studio(observe_job=observe_job)
+    if '--update-failed' in sys.argv:
+        studio.after(250, lambda: messagebox.showwarning(studio.t('ui.update_title'),
+            studio.t('ui.update_failed_previous_opened'), parent=studio))
+    studio.mainloop()
 
 if __name__ == '__main__':
     main()

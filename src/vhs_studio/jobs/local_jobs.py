@@ -8,6 +8,7 @@ import copy
 import json
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 import uuid
@@ -63,6 +64,9 @@ def register(config_path, event_path):
                   source=cfg["source"], output=cfg["output"],
                   origin="autostart" if cfg.get("startup") else cfg.get("origin", "gui"),
                   control_folder=str(config_path.parent.resolve()))
+    # Only the versioned bootstrap payload and a persistent control folder survive an update.
+    record['live_update'] = (record['kind'] == 'processing' and config_path.parent.resolve() == folder.resolve()
+                             and os.environ.get('VHS_STUDIO_BOOTSTRAP') == '1' and not getattr(sys, 'frozen', False))
     preferences.write_json(folder / "job.json", record)
     # The GUI receives its private stream; observers receive a persistent copy.
     mirror = None
