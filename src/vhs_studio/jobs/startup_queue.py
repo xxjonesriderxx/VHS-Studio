@@ -97,11 +97,12 @@ def index_previous_outputs(db, cfg, profile, check, write_guard):
 
 
 class StartupQueue:
-    def __init__(self, cfg, stopped, on_poll):
+    def __init__(self, cfg, stopped, on_poll, *, on_found=None):
         self.cfg = cfg
         self.profile = preferences.startup_profile_key(cfg)
         self.stopped = stopped
         self.on_poll = on_poll
+        self.on_found = on_found
         self.queue = Queue()
         self.stop = Event()
         self.discovery_done = Event()
@@ -226,6 +227,8 @@ class StartupQueue:
                 with self._write():
                     with db:
                         db.execute('INSERT OR IGNORE INTO startup_pending(profile,path) VALUES(?,?)',(self.profile,str(path)))
+                    if self.on_found is not None:
+                        self.on_found(job)
                     self.queue.put((job,identities))
             else:
                 with self._write(), db:

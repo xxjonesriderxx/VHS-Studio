@@ -737,8 +737,21 @@ class Studio(ctk.CTk):
         changed=(self.observed_view or {}).get('output')!=current['output']
         rows=[tuple(self.t(str(value)) for value in row) for row in current['rows']]
         if getattr(self,'observed_rows',None)!=(record['id'],rows):
+            previous=getattr(self,'observed_rows',None)
+            selected_paths=set()
+            scroll=None
+            if previous and previous[0]==record['id']:
+                old_jobs=self.observed_view['jobs']
+                selected_paths={old_jobs[int(key)].get('path',old_jobs[int(key)].get('input'))
+                                for key in self.tree.selection() if int(key)<len(old_jobs)}
+                scroll=self.tree.yview()
             self.tree.delete(*self.tree.get_children())
             for index,row in enumerate(rows):self.tree.insert('','end',iid=str(index),values=row)
+            for index,job in enumerate(current['jobs']):
+                if job.get('path',job.get('input')) in selected_paths:
+                    self.tree.selection_add(str(index))
+            if scroll:
+                self.tree.yview_moveto(scroll[0])
             self.observed_rows=(record['id'],rows)
         self.observed_view=current
         self.queue_title.configure(text=self.t('ui.background_job'))

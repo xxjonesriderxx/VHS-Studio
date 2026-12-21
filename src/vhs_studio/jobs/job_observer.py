@@ -62,7 +62,8 @@ def view(record, language='de'):
         'plan':t('job_observer.checked'),'done':t('job_observer.completed'),
         'paused':t('job_observer.paused'),'cancelled':t('job_observer.cancelled'),
         'fatal':t('job_observer.failed')}.get(ending.get('event'),t('job_observer.interrupted'))
-    jobs=record.get('recordings') or cfg.get('jobs',[]) or (ending.get('jobs',[]) if kind=='scan' else [])
+    dispatched=record.get('recordings') or cfg.get('jobs',[]) or (ending.get('jobs',[]) if kind=='scan' else [])
+    jobs=[*dispatched,*record.get('queued',[])]
     if kind=='preview':
         jobs=[dict(name=Path(cfg.get('source','')).name,input=cfg.get('source',''),
                    seconds=cfg.get('duration',0),action=t('job_observer.preview'))]
@@ -70,7 +71,7 @@ def view(record, language='de'):
     rows=[]
     for index,job in enumerate(jobs):
         status=results[index]['status'] if index in results else 'Läuft' if running and current.get('index')==index else 'Bereit'
-        if not running and ending.get('event')=='done' and index not in results:status='Fertig'
+        if index < len(dispatched) and not running and ending.get('event')=='done' and index not in results:status='Fertig'
         rows.append((job.get('name',Path(job.get('input','')).name),
                      str(timedelta(seconds=int(job.get('seconds',0)))),job.get('action',''),status))
     label=f"{datetime.fromtimestamp(record['created']):%d.%m. %H:%M:%S} · {origin} · {task} · {state}"

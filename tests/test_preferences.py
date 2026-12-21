@@ -389,10 +389,18 @@ class CompletionReceipts(unittest.TestCase):
 
     @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
     def test_startup_processes_a_video_while_the_next_one_is_still_being_checked(self):
+        from vhs_studio.jobs import job_observer, local_jobs
         from vhs_studio.media import engine
 
         second=self.make_job('next')
         checking_second, rendering_first=Event(),Event()
+        second_queued=Event()
+        emit=engine.emit
+
+        def observe(event, **fields):
+            emit(event,**fields)
+            if event=='queued' and fields['recording']['path']==second['path']:
+                second_queued.set()
 
         def probe(path, **options):
             if str(path)==second['path']:
@@ -406,22 +414,35 @@ class CompletionReceipts(unittest.TestCase):
                 if not checking_second.wait(8):
                     raise AssertionError('The search did not continue while rendering')
                 rendering_first.set()
+                self.assertTrue(second_queued.wait(8), 'The waiting video was not reported during rendering')
+                job_id=preferences.read_json(self.state/'autostart-status.json')['job_id']
+                rows=job_observer.view(local_jobs.status(job_id))['rows']
+                self.assertEqual([(row[0],row[3]) for row in rows],
+                                 [(self.job['name'],'Läuft'),(second['name'],'Bereit')])
             else:
                 self.assertTrue(preferences.is_complete(self.cfg,self.job))
 
         paths=[Path(item['path']) for item in (self.job,second)]
-        with patch.object(engine,'recording_paths',return_value=iter(paths)):
+        with patch.object(engine,'recording_paths',return_value=iter(paths)),patch.object(engine,'emit',side_effect=observe):
             status=self.startup(probe=probe,render=render)
         self.assertEqual(status['state'],'finished',status)
         self.assertEqual(status['completion']['total'],2)
         self.assertEqual(status['completion']['failed'],0,status)
         self.assertTrue(preferences.is_complete(self.cfg,second))
+        done=local_jobs.status(status['job_id'])
+        self.assertFalse(done.get('queued'))
+        self.assertEqual([row[3] for row in job_observer.view(done)['rows']],['Fertig','Fertig'])
 
     @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
     def test_startup_persists_backlog_and_verifies_it_first_on_the_next_login(self):
+        from vhs_studio.jobs import job_observer, local_jobs
+
         late=self.make_job('late')
         config=dict(self.cfg,limit=1)
-        self.assertEqual(self.startup(config)['completion']['total'],1)
+        first=self.startup(config)
+        self.assertEqual(first['completion']['total'],1)
+        self.assertEqual([row[3] for row in job_observer.view(local_jobs.status(first['job_id']))['rows']],
+                         ['Fertig','Bereit'])
         pending,=[job for job in (self.job,late) if not preferences.is_complete(config,job)]
         early=self.make_job('aaaa-new')
         checked, rendered=[],[]

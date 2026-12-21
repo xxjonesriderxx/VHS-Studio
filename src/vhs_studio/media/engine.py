@@ -15,6 +15,7 @@ import uuid
 from fractions import Fraction
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from itertools import chain
+from threading import Lock
 from vhs_studio.i18n import translate
 from vhs_studio.runtime import runtime_components as runtime
 from vhs_studio.data import archive_layout
@@ -35,6 +36,7 @@ OCR_RATE = 1.0
 OCR_PROFILE = None
 POLICY = None
 _POLICY_REPORTED = None
+_EVENT_LOCK = Lock()
 
 
 def refresh_policy():
@@ -54,13 +56,14 @@ def check_cancel():
         raise InterruptedError("Vom Benutzer abgebrochen.")
 
 def emit(event, **values):
-    if EVENTS:
-        line = json.dumps({"event": event, **values}, ensure_ascii=False) + "\n"
-        EVENTS.write(line)
-        EVENTS.flush()
-        if JOB_EVENTS:
-            JOB_EVENTS.write(line)
-            JOB_EVENTS.flush()
+    with _EVENT_LOCK:
+        if EVENTS:
+            line = json.dumps({"event": event, **values}, ensure_ascii=False) + "\n"
+            EVENTS.write(line)
+            EVENTS.flush()
+            if JOB_EVENTS:
+                JOB_EVENTS.write(line)
+                JOB_EVENTS.flush()
 
 def command(args, *, check=None, launch=subprocess.Popen, timeout=None, **kwargs):
     args = list(map(str, args))
@@ -660,8 +663,10 @@ def process_batch(cfg, items, pause_file, notify, recheck_errors):
                             if original != Path(job['input']).resolve():
                                 raise ValueError(f"{job['name']}: {translate(cfg.get('language', 'en'), 'startup.changed_after_check')}")
                         if preferences.is_complete(cfg,job):
+                            emit("queue_removed", path=job["path"])
                             continue
                     except (OSError,ValueError) as error:
+                        emit("queue_removed", path=job["path"])
                         recheck_errors.append(str(error))
                         continue
                     if count == 0:
@@ -765,7 +770,9 @@ def worker(config,event_file):
             count=failed=0
             if streaming:
                 from vhs_studio.jobs.startup_queue import StartupQueue
-                scan=stack.enter_context(StartupQueue(cfg, lambda: stop_file.exists() or pause_file.exists(), refresh_policy))
+                scan=stack.enter_context(StartupQueue(
+                    cfg, lambda: stop_file.exists() or pause_file.exists(), refresh_policy,
+                    on_found=lambda job: emit("queued", recording=job)))
                 items=iter(scan)
                 first=next(items,None)
                 if first is not None and not STOP_FILE.exists() and not pause_file.exists():

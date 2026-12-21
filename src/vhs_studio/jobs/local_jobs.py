@@ -100,6 +100,7 @@ def _event_summary(folder):
             return copy.deepcopy(cached[1])
         _summary_cache.pop(key, None)
     summary = empty
+    queued = {}
     # Stream large logs instead of retaining thousands of obsolete progress rows.
     try:
         with path.open(encoding="utf8") as stream:
@@ -124,12 +125,22 @@ def _event_summary(folder):
                     summary['current']=event
                     summary['progress']=None
                     if 'recording' in event:
-                        summary.setdefault('recordings',[]).append(event['recording'])
+                        recording=event['recording']
+                        summary.setdefault('recordings',[]).append(recording)
+                        queued.pop(recording.get('path'),None)
+                if kind == 'queued':
+                    recording=event.get('recording')
+                    if isinstance(recording,dict) and isinstance(recording.get('path'),str):
+                        queued[recording['path']]=recording
+                if kind == 'queue_removed' and isinstance(event.get('path'),str):
+                    queued.pop(event['path'],None)
                 if kind == 'policy':
                     summary['policy']=event
         unchanged = signature == _file_signature(path)
     except FileNotFoundError:
         return empty
+    if queued:
+        summary['queued']=list(queued.values())
     if unchanged and len(json.dumps(summary).encode("utf8")) <= _SUMMARY_CACHE_ITEM_BYTES:
         with _summary_lock:
             _summary_cache[key] = (signature, copy.deepcopy(summary))
