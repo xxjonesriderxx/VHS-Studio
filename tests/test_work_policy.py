@@ -62,6 +62,33 @@ class WorkPolicies(unittest.TestCase):
             self.child.cpu_affinity.assert_not_called()
             self.assertFalse(policy.status['gpu_detection_available'])
 
+    @patch('vhs_studio.jobs.work_policy._set_gpu_priority')
+    def test_upscale_gpu_priority_changes_during_the_job(self, set_gpu_priority):
+        with tempfile.TemporaryDirectory() as folder:
+            policy = WorkPolicy(dict(upscale=True), folder)
+            policy.refresh()
+            set_gpu_priority.assert_called_once_with('background')
+            self.assertTrue(policy.status['gpu_applied'])
+            Path(folder, 'policy.json').write_text('{"mode":"full"}')
+            with patch('vhs_studio.jobs.work_policy.time.monotonic', return_value=101):
+                policy.refresh()
+            set_gpu_priority.assert_called_with('full')
+            self.assertEqual(set_gpu_priority.call_count, 2)
+            self.assertTrue(policy.status['gpu_applied'])
+
+    @patch('vhs_studio.jobs.work_policy._set_gpu_priority', side_effect=OSError('denied'))
+    def test_gpu_failure_keeps_cpu_and_io_policy_and_scans_skip_gpu(self, set_gpu_priority):
+        with tempfile.TemporaryDirectory() as folder:
+            scan = WorkPolicy(dict(upscale=True, scan_only=True), folder)
+            scan.refresh()
+            set_gpu_priority.assert_not_called()
+            policy = WorkPolicy(dict(upscale=True), folder)
+            self.assertEqual(policy.refresh(), 'background')
+            self.assertFalse(policy.status['gpu_applied'])
+            self.assertTrue(policy.status['cpu_applied'])
+            self.assertTrue(policy.status['io_applied'])
+            self.assertIn('GPU: denied', policy.status['warnings'])
+
     def test_bad_edit_preserves_last_good_state_and_new_children_are_updated(self):
         with tempfile.TemporaryDirectory() as folder:
             policy = WorkPolicy(dict(cpu_mode='full'), folder)

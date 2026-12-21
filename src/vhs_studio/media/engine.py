@@ -43,11 +43,9 @@ def refresh_policy():
     global _POLICY_REPORTED
     if POLICY:
         POLICY.refresh()
-        status=POLICY.status
-        key=(status.get('mode'),status.get('cpu_applied'),status.get('io_applied'),tuple(status.get('warnings',[])))
-        if key!=_POLICY_REPORTED:
-            _POLICY_REPORTED=key
-            emit('policy',**status)
+        if POLICY.status != _POLICY_REPORTED:
+            _POLICY_REPORTED = POLICY.status
+            emit('policy', **_POLICY_REPORTED)
 
 def check_cancel():
     if POLICY:
@@ -351,7 +349,7 @@ def upscale(source, target, info, profile=None, *, metadata, upscale_model):
                         enc.stdin.write(outgoing.get_data())
                         count += 1
                         if count % 10 == 0:
-                            emit("progress",progress=min(1,count/float(fps)/info["seconds"]),label=f"{upscale_model} · Details aufarbeiten")
+                            emit("progress",progress=min(1,count/float(fps)/info["seconds"]),label=f"{upscale_model} · Upscaling")
                     enc.stdin.close()
                     if dec.wait() or enc.wait():
                         err.seek(0); decerr.seek(0)

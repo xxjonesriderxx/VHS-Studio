@@ -135,15 +135,14 @@ geometry and IDs and never count as completed corner scans. Raw observations
 remain unchanged and JSON exports include each scan's profile.
 
 Work policies are `background` (Idle CPU priority and Low I/O priority) and
-`full` (Normal priority). Both can use spare CPU time on all eligible cores;
-there is no automatic core affinity cap or fixed sleep between GPU frames.
+`full` (Normal priority). Both can use spare CPU time on all eligible cores.
 Legacy `gentle` and `balanced` values map to `background`. `cpu_cores` is a
 compatibility field and no longer imposes an affinity limit.
 
 Use `set_work_policy(job_id, mode)` to change a live job without rescanning.
-These CPU/disk priorities do not set Vulkan queue priority or cap GPU load,
-video memory, heat or memory bandwidth. For GPU-heavy games, leave upscaling
-disabled. Automatic game/GPU-load detection is not implemented.
+For upscaling, Windows also receives an Idle or Normal GPU priority for the
+worker process. Job status reports whether Windows accepted it as `gpu_applied`.
+The effect on games depends on the GPU driver and workload.
 
 Successful, verified files are recorded immediately in the local completion
 database. Scheduling, language, notification and batch-limit changes do not
@@ -167,8 +166,8 @@ bei KI-Clients angemeldet. GUI, API/MCP und Autostart teilen Laufstatus,
 Protokolle und Steuerung. `pause_job` beendet das aktuelle Video zuerst;
 `resume_job` startet offene Dateien als neuen Lauf, sobald der alte pausiert
 und beendet ist. Bei geänderten Quellen ist eine neue Prüfung erforderlich.
-Der Hintergrundmodus reduziert Konkurrenz, garantiert aber keine ruckelfreien
-Spiele. Bei GPU-intensiven Spielen die KI-Vergrößerung ausgeschaltet lassen.
+Im Modus „Nebenbei“ fordert der Upscaling-Prozess bei Windows eine niedrige
+GPU-Priorität an. Die Wirkung auf Spiele hängt vom Treiber und der Auslastung ab.
 
 ## Saved settings and optional login startup
 

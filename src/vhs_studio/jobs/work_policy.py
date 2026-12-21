@@ -1,4 +1,4 @@
-"""Cooperative per-user scheduling; never pins cores or promises GPU priority."""
+"""Cooperative per-user scheduling for Windows restoration workers."""
 import json
 from pathlib import Path
 import sys
@@ -13,9 +13,25 @@ def normalize_mode(mode):
     raise ValueError('Unknown work policy.')
 
 
-def _set_priority(process, mode):
+def _set_gpu_priority(mode):
+    import ctypes
+    from ctypes import wintypes
+
+    current_process = ctypes.WinDLL('kernel32').GetCurrentProcess
+    current_process.argtypes = []
+    current_process.restype = wintypes.HANDLE
+    set_priority = ctypes.WinDLL('gdi32').D3DKMTSetProcessSchedulingPriorityClass
+    set_priority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+    set_priority.restype = wintypes.LONG
+    idle, normal = 0, 2  # D3DKMT_SCHEDULINGPRIORITYCLASS
+    status = set_priority(current_process(), idle if mode == 'background' else normal)
+    if status:
+        raise OSError(f'NTSTATUS 0x{status & 0xFFFFFFFF:08X}')
+
+
+def _set_priority(process, mode, *, gpu=False):
     import psutil
-    result = dict(cpu_applied=False, io_applied=False, warnings=[])
+    result = dict(cpu_applied=False, io_applied=False, gpu_applied=False, warnings=[])
     if sys.platform != 'win32':
         result['warnings'].append('Windows priority controls are unavailable.')
         return result
@@ -28,6 +44,12 @@ def _set_priority(process, mode):
             result[key] = True
         except (psutil.Error, OSError, AttributeError) as error:
             result['warnings'].append(f'{setter}: {type(error).__name__}')
+    if gpu:
+        try:
+            _set_gpu_priority(mode)
+            result['gpu_applied'] = True
+        except (OSError, AttributeError) as error:
+            result['warnings'].append(f'GPU: {error}')
     return result
 
 
@@ -38,10 +60,11 @@ def apply_priority(mode):
 
 
 class WorkPolicy:
-    """Read the CPU/disk mode from policy.json, preserving the last valid edit."""
+    """Read the work mode from policy.json, preserving the last valid edit."""
     def __init__(self, cfg, control_folder):
         import psutil
         self.mode = normalize_mode(cfg.get('cpu_mode', 'background'))
+        self.upscale = cfg.get('upscale') and not cfg.get('scan_only')
         self.path = Path(control_folder) / 'policy.json'
         self.process = psutil.Process()
         self._next_refresh = 0.0
@@ -83,7 +106,8 @@ class WorkPolicy:
                 identity = (process.pid, process.create_time())
                 live.add(identity)
                 if self._applied.get(identity, {}).get('mode') != self.mode:
-                    self._applied[identity] = dict(mode=self.mode, **_set_priority(process, self.mode))
+                    priority = _set_priority(process, self.mode, gpu=self.upscale and process is self.process)
+                    self._applied[identity] = dict(mode=self.mode, **priority)
                 warnings.extend(self._applied[identity]['warnings'])
             except psutil.Error as error:
                 warnings.append(f'Process priority unavailable: {type(error).__name__}')
@@ -92,5 +116,6 @@ class WorkPolicy:
         self.status = dict(mode=self.mode,
             gpu_detection_available=False,
             cpu_applied=own.get('cpu_applied', False), io_applied=own.get('io_applied', False),
+            gpu_applied=own.get('gpu_applied', False),
             warnings=sorted(set(warnings)))
         return self.mode

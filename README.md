@@ -18,10 +18,10 @@ A Windows app for restoring and organising VHS recordings you’ve already digit
 Run the standalone **EXE**, or extract the **portable ZIP** and open `VHS Studio.exe`. The first launch needs internet to set up the tools. Once downloaded, they can be used offline.
 
 1. Put a copy of one recording in its own folder and select that folder. Choose **Export to an output folder** and pick a separate destination.
-2. Try **Correct interlacing** if you see comb-like lines. Select **Check files**, then **Processing plan** to see where the result will go. For a preview, use **Try a short excerpt → Create comparison**.
+2. Try **Deinterlacing** if you see comb-like lines. Select **Check files**, then **Processing plan** to see where the result will go. For a preview, use **Try a short excerpt → Create comparison**.
 3. Select **Start restoration**, then **Open output** when the finished video is ready.
 
-To double the width and height, turn on **Enhance details (2×)** and choose **Real-ESRGAN** (default) or **OpenProteus**. Both require a Vulkan GPU. The first preview or export downloads the selected model automatically. Compare a short excerpt to see which looks better on your tape.
+To double the width and height, turn on **Upscaling (2×)** and choose **Real-ESRGAN** (default) or **OpenProteus**. Both require a Vulkan GPU. The first preview or export downloads the selected model automatically. Compare a short excerpt to see which looks better on your tape.
 
 Standard export keeps the source in place. **Update family archive** can move source recordings and earlier versions after verifying the new output. Camera-date findings and notes are stored separately from the video in `_Administration/VHS-Studio` under the destination folder.
 

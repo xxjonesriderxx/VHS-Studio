@@ -143,7 +143,7 @@ def create_server():
         return dict(version=VERSION,components=runtime_components.status(),options_schema=Options.model_json_schema(),cpu=dict(physical=psutil.cpu_count(logical=False),logical=psutil.cpu_count()),
                     tools=[dict(name=tool.name,description=tool.description,input_schema=tool.parameters)
                            for tool in mcp._tool_manager.list_tools()],
-                    export_formats=["SQLite","JSON","CSV"],mcp_transport="stdio",notes=["Missing components are obtained directly from their original upstream providers.","2x upscaling requires a Vulkan-capable GPU. OpenProteus has a noncommercial model license.","Background mode lowers CPU and disk priority without a fixed core limit. It does not cap GPU load or VRAM and does not detect games automatically."])
+                    export_formats=["SQLite","JSON","CSV"],mcp_transport="stdio",notes=["Missing components are obtained directly from their original upstream providers.","2x upscaling requires a Vulkan-capable GPU. OpenProteus has a noncommercial model license.","Background mode lowers CPU and disk priority. When upscaling, it also requests low GPU priority from Windows."])
 
     def completed_scan(scan_id):
         folder=location(scan_id)
