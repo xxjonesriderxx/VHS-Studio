@@ -18,6 +18,11 @@ class Translations(unittest.TestCase):
                          'Completed with notices · please check the log.')
         self.assertEqual(translate('en','Sample_2001.mkv'),'Sample_2001.mkv')
 
+    def test_queue_action_uses_its_own_translation(self):
+        for language, action in (('es', 'Desentrelazado'), ('zh', '去隔行')):
+            self.assertEqual(translate(language, 'ui.correct_interlacing'), 'Deinterlacing')
+            self.assertEqual(translate(language, 'Deinterlacing → Real-ESRGAN 2×'), f'{action} → Real-ESRGAN 2×')
+
     def test_catalogs_use_the_same_keys_and_placeholders(self):
         def fields(text):
             return sorted((name, spec, conversion or '') for _, name, spec, conversion in

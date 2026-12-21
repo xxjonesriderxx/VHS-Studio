@@ -41,6 +41,25 @@ def center_dialog(window, parent):
         window.geometry(f'+{x}+{y}')
 
 
+def dark_title_bar(window):
+    import sys
+    if sys.platform != 'win32' or window.overrideredirect():
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    get_ancestor = ctypes.windll.user32.GetAncestor
+    get_ancestor.argtypes = [wintypes.HWND,wintypes.UINT]
+    get_ancestor.restype = wintypes.HWND
+    handle = get_ancestor(window.winfo_id(),2)
+    set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+    set_attribute.argtypes = [wintypes.HWND,wintypes.DWORD,ctypes.c_void_p,wintypes.DWORD]
+    dark = wintypes.BOOL(True)
+    # Tk can create a new native frame when a dialog is made transient.
+    if set_attribute(handle,20,ctypes.byref(dark),ctypes.sizeof(dark)):
+        set_attribute(handle,19,ctypes.byref(dark),ctypes.sizeof(dark))  # Older Windows 10 builds.
+
+
 def place_dialog(window):
     """Initial placement for every dialog, including subclasses."""
     if getattr(window,'_vhs_placed',False) or window.overrideredirect():

@@ -139,7 +139,7 @@ class GuidanceUi(unittest.TestCase):
                 self.assertTrue(menu._text_label.cget('image'))
                 self.assertIn('Español', menu.cget('values'))
                 self.assertIn('简体中文', menu.cget('values'))
-                for index in range(3):
+                for index in range(len(menu.cget('values'))):
                     self.assertTrue(menu._dropdown_menu.entrycget(index,'image'))
                 menu.cget('command')('Deutsch');ui.update()
                 self.assertEqual(ui.language,'de')
@@ -159,6 +159,7 @@ class GuidanceUi(unittest.TestCase):
                     dialog=next(w for w in ui.winfo_children() if isinstance(w,app.ctk.CTkToplevel))
                     menu=next(w for w in descendants(dialog) if isinstance(w,app.ctk.CTkOptionMenu))
                     self.assertEqual(menu.get(), name)
+                    self.assertTrue(menu._text_label.cget('image'))
                 menu.cget('command')(ui.t('ui.windows_display_language'));ui.update()
                 self.assertEqual(ui.language,'en')
                 self.assertEqual(ui.settings_snapshot()['language_choice'],'system')

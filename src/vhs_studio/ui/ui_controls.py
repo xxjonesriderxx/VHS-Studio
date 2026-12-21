@@ -1,5 +1,6 @@
 """Small, explicit choices without a decorative segmented-control backplate."""
 import customtkinter as ctk
+from math import atan2, cos, pi, sin
 import sys
 import ctypes
 from vhs_studio.ui.ui_theme import BG, TEXT, MUTED, ACCENT, SELECTED, EDGE
@@ -13,13 +14,28 @@ class LanguageMenu(ctk.CTkOptionMenu):
         self._flags = {}
         for label,code in choices.items():
             code = system_language if code == 'system' else code
-            if code not in ('de', 'en'):
+            if code not in ('de', 'en', 'es', 'zh'):
                 continue
             image = Image.new('RGB', (60,40), '#19325b')
             draw = ImageDraw.Draw(image)
             if code == 'de':
                 for y,color in ((0,'#171717'),(14,'#c73738'),(27,'#edbc45')):
                     draw.rectangle((0,y,60,y+13),fill=color)
+            elif code == 'es':
+                draw.rectangle((0,0,59,39),fill='#aa151b')
+                draw.rectangle((0,10,59,29),fill='#f1bf00')
+            elif code == 'zh':
+                draw.rectangle((0,0,59,39),fill='#de2910')
+                for x,y in ((10,10),(20,4),(24,8),(24,14),(20,18)):
+                    large = (x,y) == (10,10)
+                    radius = 6 if large else 2
+                    angle = -pi/2 if large else atan2(10-y,10-x)
+                    vertices = []
+                    for point in range(10):
+                        theta = angle + point*pi/5
+                        distance = radius * (.382 if point % 2 else 1)
+                        vertices.append((x+distance*cos(theta), y+distance*sin(theta)))
+                    draw.polygon(vertices,fill='#ffde00')
             else:
                 for line in ((0,0,60,40),(0,40,60,0)):
                     draw.line(line,fill='#f4f0e8',width=10)

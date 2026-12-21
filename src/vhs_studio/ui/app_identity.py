@@ -38,7 +38,8 @@ def install(root):
         import tkinter as tk
         if isinstance(event.widget,tk.Toplevel):
             apply(event.widget)
-            from vhs_studio.ui.ui_lifecycle import place_dialog
+            from vhs_studio.ui.ui_lifecycle import dark_title_bar, place_dialog
+            dark_title_bar(event.widget)
             place_dialog(event.widget)
     root.bind_all('<Map>',mapped,add='+')
     return path
