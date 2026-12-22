@@ -113,9 +113,11 @@ AV1 uses the software libaom encoder and can take longer to process.
 10-bit output preserves processing precision; it does not add captured VHS
 detail or convert SDR footage to HDR. Playback support depends on the player.
 Generated MP4s embed compact provenance JSON in the `vhs_studio` metadata tag.
-The QTGMC/BWDIF method is read from `processing.deinterlacing`; older standard
-`comment` markers remain a compatibility fallback. New output uses the dedicated
-tag for processing details. Final output SHA-256
+`app_repository` links to the VHS Studio project and `app_version` identifies
+the version that generated the file. `processing.deinterlacing` records the
+known QTGMC or BWDIF method. VHS Studio can also read that method from legacy
+`comment` tags. Upscaled exports carry the known method alongside
+`processing.upscale_model`. Final output SHA-256
 hashes and completion records live in the administration database; an output's
 full-file hash cannot be embedded in that same file without changing the hash.
 No `.vhs.json` companion file is generated or required. Older companion files

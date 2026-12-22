@@ -81,6 +81,7 @@ class LocalJobs(unittest.TestCase):
         data=document(Path("parent")/"source.mkv","a"*64,"restored.mp4",info,config,"Deinterlaced")
         text=json.dumps(data)
         self.assertNotIn("private-source",text);self.assertNotIn("private-output",text)
+        self.assertEqual(data['app_repository'],'https://github.com/xxjonesriderxx/VHS-Studio')
         self.assertEqual(data["source"]["filename"],"source.mkv")
         self.assertEqual(data["processing"]["output_profile"],"compatible")
         self.assertEqual(data['schema'],2)

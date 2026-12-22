@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from vhs_studio.app_version import VERSION
+from vhs_studio.app_version import REPOSITORY, VERSION
 from vhs_studio.media.models import MODELS, model_name
 
 
@@ -35,6 +35,7 @@ def document(source_name, source_hash, output_name, info, config, stage):
     model = model_name(config) if config.get("upscale") else None
     return {
         "format": "VHS Studio provenance", "schema": 2, 'app_version': VERSION,
+        "app_repository": f"https://github.com/{REPOSITORY}",
         "source": {"filename": Path(source_name).name, "sha256": source_hash},
         "output": {"filename": Path(output_name).name, "stage": stage},
         "processing": {"deinterlacing": config.get("method"),
