@@ -13,12 +13,15 @@ import tempfile
 import time
 import uuid
 from fractions import Fraction
+from importlib.metadata import PackageNotFoundError, version
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from itertools import chain
 from threading import Lock
 from vhs_studio.i18n import translate
 from vhs_studio.runtime import runtime_components as runtime
 from vhs_studio.data import archive_layout
+from vhs_studio.data.preferences import durable_move
+from vhs_studio.media import checkpoints
 from vhs_studio.media.archive_pass import document, existing_upscale, read_document
 from vhs_studio.media.models import MODELS, STAGE, is_processed, is_upscaled, model_name
 
@@ -32,6 +35,8 @@ EXCLUDED_FOLDERS = {name.casefold() for name in EXCLUDED}
 EVENTS = None
 JOB_EVENTS = None
 STOP_FILE = None
+SUSPEND_FILE = None
+SHUTDOWN = None
 OCR_RATE = 1.0
 OCR_PROFILE = None
 POLICY = None
@@ -47,11 +52,17 @@ def refresh_policy():
             _POLICY_REPORTED = POLICY.status
             emit('policy', **_POLICY_REPORTED)
 
-def check_cancel():
+def should_suspend():
+    return bool((SHUTDOWN and SHUTDOWN.is_set()) or (SUSPEND_FILE and SUSPEND_FILE.exists()))
+
+
+def check_cancel(*, suspend=True):
     if POLICY:
         refresh_policy()
     if STOP_FILE and STOP_FILE.exists():
         raise InterruptedError("Vom Benutzer abgebrochen.")
+    if suspend and should_suspend():
+        raise checkpoints.ShutdownRequested
 
 def emit(event, **values):
     with _EVENT_LOCK:
@@ -217,7 +228,7 @@ def discover(cfg):
     jobs.sort(key=lambda j: (bool(j["replace"]), Path(j["path"]).stat().st_size if j["replace"] else j["name"]))
     return (jobs[:cfg["limit"]] if cfg["limit"] else jobs), errors
 
-def encode_options(comment="", profile=None, metadata=None):
+def video_encode_options(profile=None):
     profile = profile or "restoration"
     if profile not in ("av1", "restoration", "compatible"):
         raise ValueError("Unknown output profile.")
@@ -228,9 +239,14 @@ def encode_options(comment="", profile=None, metadata=None):
         args = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
     else:
         args = ["-c:v", "libx265", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"]
-    args += [
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags",
-            "+faststart+use_metadata_tags" if metadata is not None else "+faststart"]
+    return args
+
+
+def mux_options(comment="", metadata=None, *, faststart=True):
+    args = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    flags = ('+faststart' if faststart else '') + ('+use_metadata_tags' if metadata is not None else '')
+    if flags:
+        args += ['-movflags',flags]
     if metadata is not None:
         args += ['-metadata','vhs_studio='+json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
         if re.fullmatch(r'\s*(?:Deinterlacing\s*:\s*)?(?:QTGMC|BWDIF)(?:\s*\([^)]*\))?\s*',comment,re.I):
@@ -238,27 +254,115 @@ def encode_options(comment="", profile=None, metadata=None):
         return args+['-metadata','comment='+comment]
     return args + (["-metadata", "comment=" + comment] if comment else [])
 
+def encode_options(comment="", profile=None, metadata=None):
+    return video_encode_options(profile) + mux_options(comment, metadata)
+
+
+def segmented_video(target, clock, size, pixel_format, filters, profile, label):
+    return checkpoints.Segments(target, *clock, size, pixel_format,
+        [*filters, *video_encode_options(profile)], ffmpeg=FFMPEG, ffprobe=FFPROBE, command=command,
+        check=lambda: check_cancel(suspend=False),
+        report=lambda progress, saved: emit('progress', progress=progress, saved=saved, label=label),
+        shutdown=should_suspend)
+
+
+def video_rotation(video):
+    matrix = next((side_data for side_data in video.get('side_data_list', [])
+                   if side_data.get('side_data_type') == 'Display Matrix'), None)
+    if matrix is None:
+        return 0
+    rotation = matrix.get('rotation', 0) % 360
+    # Raw frames stay in coded orientation. Only pure, right-angle rotations can be recreated here.
+    coefficients = tuple(int(value) for row in matrix.get('displaymatrix','').splitlines() if ':' in row
+                         for value in row.partition(':')[2].split())
+    rotations = {0:(65536,0,0,65536), 90:(0,-65536,65536,0),
+                 180:(-65536,0,0,-65536), 270:(0,65536,-65536,0)}
+    if (len(coefficients) != 9 or rotation not in rotations
+            or tuple(coefficients[i] for i in (0,1,3,4)) != rotations[rotation]
+            or tuple(coefficients[i] for i in (2,5,6,7,8)) != (0,0,0,0,1073741824)):
+        raise ValueError('This video uses a display transformation that cannot be preserved.')
+    return rotation
+
+
+def video_input_options(info):
+    rotation = video_rotation(info['video'])
+    return ['-noautorotate', '-display_rotation:v:0', rotation] if rotation else ['-noautorotate']
+
+
+def sample_aspect(video):
+    sar = video.get('sample_aspect_ratio','1:1')
+    return Fraction(sar.replace(':','/')) if sar not in ('N/A','0:1') else Fraction(1)
+
+
+def decoded_frames(source, filters, pixel_format, size):
+    args = [str(FFMPEG), '-nostdin', '-v', 'error', '-xerror', '-noautorotate', '-drop_changed:v:0', '1',
+            '-i', str(source), '-map', '0:v:0',
+            '-vf', filters, '-fps_mode', 'passthrough', '-pix_fmt', pixel_format, '-f', 'rawvideo', 'pipe:1']
+    with tempfile.TemporaryFile() as error, subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW) as decoder:
+        try:
+            yield from checkpoints.read_frames(decoder.stdout, size)
+            if decoder.wait():
+                error.seek(0)
+                raise RuntimeError(error.read().decode(errors='replace')[-2500:])
+        finally:
+            if decoder.poll() is None:
+                decoder.kill()
+                decoder.wait()
+
+
+def checkpointed_conversion(source, target, info, clock, profile, comment, metadata):
+    video = info['video']
+    rate, count = clock
+    multiplier = 2 if info['interlaced'] else 1
+    fmt = video['pix_fmt']
+    sample = command([FFMPEG, '-v', 'error', '-noautorotate', '-i', source, '-map', '0:v:0', '-pix_fmt', fmt,
+                      '-frames:v', '1', '-f', 'rawvideo', '-'], check=check_cancel, timeout=60).stdout
+    if not sample:
+        raise ValueError('Unable to decode the source video format.')
+    sar = video.get('sample_aspect_ratio', '1:1')
+    sar = sar.replace(':', '/') if sar not in ('N/A','0:1') else '1/1'
+    colors = []
+    for prop, flag in (('color_space', '-colorspace'), ('color_primaries', '-color_primaries'),
+                       ('color_transfer', '-color_trc'), ('color_range', '-color_range')):
+        if video.get(prop) and video[prop] not in ('unknown', 'reserved', 'unspecified'):
+            colors.extend((flag, video[prop]))
+    segments = segmented_video(target, (rate*multiplier, count*multiplier), (video['width'],video['height']),
+                               fmt, ['-vf',f'setsar={sar}',*colors], profile, 'VHS · MP4 erstellen')
+    if segments.saved < segments.count:
+        if info['interlaced']:
+            first = max(0, segments.saved//2-1)
+            filters = (f'trim=start_frame={first},bwdif=mode=send_field:parity=auto:deint=all,'
+                       f'trim=start_frame={segments.saved-first*2}')
+        else:
+            filters = f'trim=start_frame={segments.saved}'
+        with closing(decoded_frames(source,filters,fmt,len(sample))) as frames:
+            segments.render(frames, probe)
+    segments.assemble(target, source, info, video_input_options(info),
+                      mux_options(comment, metadata, faststart=False), probe)
+
+
 def run_encoder(args, seconds, label):
     with tempfile.TemporaryFile() as error:
         with subprocess.Popen([str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-progress", "pipe:1", *map(str,args)],
                               stdout=subprocess.PIPE, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
-            for line in iter(proc.stdout.readline, b""):
-                if POLICY:
-                    refresh_policy()
-                if STOP_FILE and STOP_FILE.exists():
+            try:
+                for line in iter(proc.stdout.readline, b""):
+                    check_cancel()
+                    if line.startswith(b"out_time_us="):
+                        try:
+                            emit("progress", progress=min(1, int(line.split(b"=")[1]) / 1e6 / seconds), label=label)
+                        except ValueError:
+                            pass
+                if proc.wait():
+                    error.seek(0)
+                    raise RuntimeError(error.read().decode(errors="replace")[-2500:])
+            finally:
+                if proc.poll() is None:
                     proc.kill()
                     proc.wait()
-                    raise InterruptedError("Vom Benutzer abgebrochen.")
-                if line.startswith(b"out_time_us="):
-                    try:
-                        emit("progress", progress=min(1, int(line.split(b"=")[1]) / 1e6 / seconds), label=label)
-                    except ValueError:
-                        pass
-            if proc.wait():
-                error.seek(0)
-                raise RuntimeError(error.read().decode(errors="replace")[-2500:])
 
-def qtgmc(source, target, info, profile=None, metadata=None):
+def qtgmc(source, target, info, profile=None, metadata=None, *, clock=None):
     native=runtime.activate_qtgmc()
     import vapoursynth as vs
     core = vs.core
@@ -288,8 +392,29 @@ def qtgmc(source, target, info, profile=None, metadata=None):
     if "_Range" in props:
         colors.extend(["-color_range","tv" if props["_Range"]==vs.RANGE_LIMITED else "pc"])
     comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'') if metadata is not None else 'Deinterlacing: QTGMC (QTempGaussMC defaults)'
-    args = [str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-f", "yuv4mpegpipe", "-i", "pipe:0", "-i", str(source),
-            "-map", "0:v", "-map", "1:a?", "-vf", f"setsar={sar}", *colors, *encode_options(comment, profile, metadata), str(target)]
+    if clock and clip.format and clip.fps == clock[0]*2 and clip.num_frames == clock[1]*2:
+        fmt = clip.format
+        chroma = {(1,1):'420', (1,0):'422', (0,0):'444'}.get((fmt.subsampling_w,fmt.subsampling_h))
+        if chroma and fmt.color_family == vs.YUV and fmt.sample_type == vs.INTEGER:
+            suffix = '' if fmt.bits_per_sample == 8 else f'{fmt.bits_per_sample}le'
+            segments = segmented_video(target, (clip.fps,clip.num_frames), (clip.width,clip.height),
+                                       f'yuv{chroma}p{suffix}', ['-vf',f'setsar={sar}',*colors],
+                                       profile, 'QTGMC · Halbbilder rekonstruieren')
+            if segments.saved < segments.count:
+                frames = (b''.join(frame[plane].tobytes() for plane in range(fmt.num_planes))
+                          for frame in clip[segments.saved:].frames(close=True))
+                with closing(frames):
+                    segments.render(frames, probe)
+            segments.assemble(target, source, info, video_input_options(info),
+                              mux_options(comment,metadata,faststart=False), probe)
+            return
+    if clock:
+        emit('warning', checkpoint_unavailable=True,
+             message=translate('en','run.resume_timing_unsupported'))
+    args = list(map(str, [FFMPEG, "-n", "-nostdin", "-v", "warning", *checkpoints.video_delay(info),
+            *video_input_options(info), "-f", "yuv4mpegpipe", "-i", "pipe:0", "-i", source,
+            "-map", "0:v", "-map", "1:a?", "-vf", f"setsar={sar}", *colors,
+            *encode_options(comment, profile, metadata), target]))
     with tempfile.TemporaryFile() as error:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stderr=error, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
             try:
@@ -308,7 +433,7 @@ def qtgmc(source, target, info, profile=None, metadata=None):
                     proc.wait()
                 raise
 
-def upscale(source, target, info, profile=None, *, metadata, upscale_model):
+def upscale(source, target, info, profile=None, *, metadata, upscale_model, clock=None):
     from vhs_studio.media.inference_backend import load
     if existing_upscale(info):
         raise ValueError("Video already upscaled. Choose the original recording.")
@@ -316,7 +441,7 @@ def upscale(source, target, info, profile=None, *, metadata, upscale_model):
         raise ValueError("Upscale metadata must match the selected model.")
     wrapped=load()
     video = info["video"]
-    sar = Fraction(video.get("sample_aspect_ratio", "1:1").replace(":", "/"))
+    sar = sample_aspect(video)
     width, height = round(video["width"] * sar / 2) * 2, video["height"]
     fps = Fraction(video["avg_frame_rate"])
     model = runtime.asset(*MODELS[upscale_model])
@@ -324,17 +449,39 @@ def upscale(source, target, info, profile=None, *, metadata, upscale_model):
     net.set_parameters(128, 2)
     if net.load(str(model)+".param", str(model)+".bin"):
         raise RuntimeError(f"{upscale_model}: NCNN could not load the model.")
-    decoder_args = [str(FFMPEG), "-v", "error", "-i", str(source), "-map", "0:v", "-vf", f"scale={width}:{height},setsar=1",
+    size = width*height*3
+
+    def upscale_frame(data, index):
+        incoming = wrapped.UPSCALEImage(data,width,height,3)
+        outgoing = wrapped.UPSCALEImage(bytes(size*4),width*2,height*2,3)
+        if net.process(incoming,outgoing):
+            raise RuntimeError(f"{upscale_model}: NCNN failed on frame {index + 1}.")
+        return outgoing.get_data()
+
+    if clock:
+        segments = segmented_video(target, clock, (width*2,height*2), 'rgb24',
+                                   ['-vf','setsar=1'], profile, f'{upscale_model} · Upscaling')
+        if segments.saved < segments.count:
+            filters = f'trim=start_frame={segments.saved},scale={width}:{height},setsar=1'
+            with closing(decoded_frames(source,filters,'rgb24',size)) as inputs:
+                segments.render((upscale_frame(data,index) for index,data in enumerate(inputs,segments.saved)), probe)
+        comment = next((str(value) for key,value in info.get('format',{}).get('tags',{}).items()
+                        if key.casefold()=='comment'),'')
+        segments.assemble(target, source, info, video_input_options(info),
+                          mux_options(comment,metadata,faststart=False), probe)
+        return
+    decoder_args = [str(FFMPEG), "-v", "error", "-noautorotate", "-i", str(source), "-map", "0:v", "-vf", f"scale={width}:{height},setsar=1",
                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
-    encoder_args = [str(FFMPEG), "-n", "-nostdin", "-v", "warning", "-f", "rawvideo", "-pixel_format", "rgb24",
+    encoder_args = list(map(str, [FFMPEG, "-n", "-nostdin", "-v", "warning", *checkpoints.video_delay(info),
+                    *video_input_options(info), "-f", "rawvideo", "-pixel_format", "rgb24",
                     "-video_size", f"{width*2}x{height*2}", "-framerate", str(fps), "-i", "pipe:0", "-i", str(source),
                     "-map", "0:v", "-map", "1:a?", "-vf", "setsar=1",
-                    *encode_options(next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),''), profile, metadata), str(target)]
+                    *encode_options(next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),''), profile, metadata), target]))
     with tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as decerr:
         with subprocess.Popen(decoder_args, stdout=subprocess.PIPE, stderr=decerr, creationflags=subprocess.CREATE_NO_WINDOW) as dec:
             with subprocess.Popen(encoder_args, stdin=subprocess.PIPE, stderr=err, creationflags=subprocess.CREATE_NO_WINDOW) as enc:
                 try:
-                    size, count = width*height*3, 0
+                    count = 0
                     while True:
                         check_cancel()
                         data = dec.stdout.read(size)
@@ -342,11 +489,7 @@ def upscale(source, target, info, profile=None, *, metadata, upscale_model):
                             break
                         if len(data) != size:
                             raise ValueError("Unvollständiges Videobild.")
-                        incoming = wrapped.UPSCALEImage(data,width,height,3)
-                        outgoing = wrapped.UPSCALEImage(bytes(size*4),width*2,height*2,3)
-                        if net.process(incoming,outgoing):
-                            raise RuntimeError(f"{upscale_model}: NCNN failed on frame {count + 1}.")
-                        enc.stdin.write(outgoing.get_data())
+                        enc.stdin.write(upscale_frame(data,count))
                         count += 1
                         if count % 10 == 0:
                             emit("progress",progress=min(1,count/float(fps)/info["seconds"]),label=f"{upscale_model} · Upscaling")
@@ -370,9 +513,13 @@ def validate(info, target, factor=1, *, expected_model=None):
             raise ValueError("Missing or incorrect upscale metadata. Output was not published.")
     if abs(out["seconds"]-info["seconds"]) > max(.6, info["seconds"]*.001):
         raise ValueError("Ausgabe und Quelle haben unterschiedliche Längen.")
-    if factor == 1 and (out["video"]["width"],out["video"]["height"]) != (info["video"]["width"],info["video"]["height"]):
+    input_video, output_video = info['video'], out['video']
+    if video_rotation(output_video) != video_rotation(input_video):
+        raise ValueError('Output video has an unexpected orientation.')
+    if factor == 1 and (output_video["width"],output_video["height"]) != (input_video["width"],input_video["height"]):
         raise ValueError("Unerwartete Bildgröße.")
-    if factor == 2 and out["video"]["height"] != info["video"]["height"]*2:
+    if factor == 2 and (output_video['width'] != round(input_video['width']*sample_aspect(input_video)/2)*4
+                        or output_video["height"] != input_video["height"]*2):
         raise ValueError("Unerwartete Upscale-Bildgröße.")
     if any(s["codec_type"]=="audio" for s in info["streams"]) and not any(s["codec_type"]=="audio" for s in out["streams"]):
         raise ValueError("Die Tonspur fehlt.")
@@ -380,7 +527,7 @@ def validate(info, target, factor=1, *, expected_model=None):
         command([FFMPEG,"-v","error","-xerror","-ss",point,"-i",target,"-t",1.5,"-f","null","NUL"])
     return out
 
-def publish(transfers, guards, logdir, *, check_paths=None):
+def publish(transfers, guards, logdir, *, check_paths=None, journal=None, hashes=None, relocations=()):
     if check_paths:
         check_paths()
     for path,state in guards:
@@ -391,25 +538,32 @@ def publish(transfers, guards, logdir, *, check_paths=None):
             raise FileExistsError(f"Sicherung existiert: {backup}")
         if not backup and target.exists():
             raise FileExistsError(f"Ausgabe existiert: {target}")
-    journal = logdir / ("Uebergabe-"+uuid.uuid4().hex+".json")
-    journal.write_text(json.dumps([{"prepared":str(a),"target":str(b),"backup":str(c) if c else None}
-                                   for a,b,c in transfers],ensure_ascii=False),encoding="utf8")
+    resumable = journal is not None
+    if resumable:
+        checkpoints.record_publication(journal, transfers, hashes, relocations)
+    else:
+        journal = logdir / ("Uebergabe-"+uuid.uuid4().hex+".json")
+        journal.write_text(json.dumps([{"prepared":str(a),"target":str(b),"backup":str(c) if c else None}
+                                       for a,b,c in transfers],ensure_ascii=False),encoding="utf8")
     moves, installed = [], []
     try:
         for prepared,target,backup in transfers:
             target.parent.mkdir(parents=True,exist_ok=True)
             if backup:
                 backup.parent.mkdir(parents=True,exist_ok=True)
-                target.rename(backup)
+                durable_move(target,backup)
                 moves.append((backup,target))
-            prepared.rename(target)
+            durable_move(prepared,target)
             installed.append((target,prepared))
-        journal.unlink()
+        if not resumable:
+            journal.unlink()
     except BaseException:
         for target,prepared in reversed(installed):
-            target.rename(prepared)
+            durable_move(target,prepared)
         for backup,target in reversed(moves):
-            backup.rename(target)
+            durable_move(backup,target)
+        if resumable:
+            journal.unlink()
         raise
 
 def ocr_scan(path, info, db):
@@ -496,37 +650,128 @@ def process_job(cfg,job,logdir,db):
         raise ValueError("Video already upscaled. Scan the folder again.")
     deint = job["replace"] or (cfg["deinterlace"] and not upscaled and not is_processed(path.stem))
     model = model_name(cfg) if cfg['upscale'] and not upscaled else None
+    rotation = video_rotation(info['video']) if deint or model else 0
     if upscaled and not cfg['ocr']:
         raise ValueError("Video already upscaled. Scan the folder again.")
     source_hash=sha(actual) if deint or model else None
+    checkpoint_key = cfg.get('_checkpoint_key') if deint or model else None
+    persistent = checkpoints.workspace(output,checkpoint_key) if checkpoint_key else None
+    if persistent is not None:
+        from vhs_studio.data.preferences import write_json
+        persistent.mkdir(parents=True,exist_ok=True)
+        packs = ['media']
+        packages = []
+        if deint and (job['replace'] or cfg['method']=='QTGMC'):
+            packs.append('qtgmc')
+            packages.append('vsjetpack')
+        if model:
+            packs.append(MODELS[model][0])
+            packages.append('upscale-ncnn-py')
+        installed = {}
+        for package in packages:
+            try:
+                installed[package] = version(package)
+            except PackageNotFoundError:
+                installed[package] = None
+        manifest = (runtime.manifest() or {}).get('packs', {})
+        fingerprint = dict(schema=1, source=source_hash, packages=installed,
+                           packs={name:manifest.get(name,{}).get('sha256') for name in packs})
+        recipe = hashlib.sha256(json.dumps(fingerprint,sort_keys=True).encode()).hexdigest()
+        owner = persistent/'recipe.json'
+        if owner.exists() and json.loads(owner.read_text('utf8')) != recipe:
+            raise ValueError('Saved restoration uses a different source or renderer. Existing segments were preserved.')
+        if not owner.exists():
+            write_json(owner,recipe,durable=True)
+    def clock_for(video_source, video_info):
+        if persistent is not None:
+            clock = checkpoints.timing(video_source,video_info,command,FFPROBE,check=check_cancel)
+            if clock is None:
+                emit('warning', checkpoint_unavailable=True,
+                     message=translate(cfg.get('language','en'),'run.resume_timing_unsupported'))
+            return clock
+        return None
+
+    def verified_stage(target, stage_source, factor, render, *, input_hash, allow_legacy=True, expected_model=None):
+        receipt = target.with_suffix('.verified.json')
+        if persistent is not None:
+            binding = target.with_suffix('.input.json')
+            previous_input = json.loads(binding.read_text('utf8')) if binding.is_file() else None
+            stale_parts = previous_input != input_hash and (previous_input is not None or not allow_legacy)
+            if stale_parts:
+                parts = target.with_suffix('.parts')
+                if parts.resolve() != parts:
+                    raise ValueError(f'Checkpoint stage points outside its assigned path: {parts}')
+                if parts.is_dir():
+                    shutil.rmtree(parts)
+            if previous_input != input_hash:
+                write_json(binding,input_hash,durable=True)
+            if not stale_parts and receipt.is_file() and target.is_file():
+                saved = json.loads(receipt.read_text('utf8'))
+                digest = sha(target)
+                if isinstance(saved,dict) and saved.get('input') == input_hash and saved.get('sha256') == digest:
+                    return digest, bool(saved.get('legacy_unchanged'))
+                if saved == digest and allow_legacy and not checkpoints.video_delay(stage_source):
+                    write_json(receipt,dict(input=input_hash,sha256=digest,legacy_unchanged=True),durable=True)
+                    return digest, True
+            receipt.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+        render()
+        if expected_model:
+            validate(stage_source,target,factor,expected_model=expected_model)
+        else:
+            validate(stage_source,target)
+        if persistent is not None:
+            with target.open('r+b') as stream:
+                os.fsync(stream.fileno())
+            digest = sha(target)
+            write_json(receipt,dict(input=input_hash,sha256=digest),durable=True)
+            return digest, False
+        return None, False
+
     def provenance(target,stage):
         method=('QTGMC' if job['replace'] else cfg['method']) if deint and info['interlaced'] else deinterlacing_method(info)
         selected=dict(cfg,deinterlace=bool(deint),replace=bool(job['replace']),method=method,upscale=stage==model)
         name=path.name if cfg['archive'] and job['replace'] and stage=='Deinterlaced' and not model else target.name
         return document(actual.name,source_hash,name,info,selected,stage)
-    with tempfile.TemporaryDirectory(prefix=".vhs-",dir=output) as directory:
+    with nullcontext(persistent) if persistent is not None else tempfile.TemporaryDirectory(prefix=".vhs-",dir=output) as directory:
         tmp, current, rendered = Path(directory),actual,[]
+        current_hash, allow_legacy = source_hash, True
+        if persistent is not None and rotation:
+            # Previous raw encoders could write wrongly oriented bytes with the same coded dimensions.
+            tmp /= 'coded-orientation'
+            tmp.mkdir(exist_ok=True)
         emit("workspace",path=str(tmp))
         if deint:
             method = "QTGMC" if job["replace"] else cfg["method"]
             target = tmp/(stem+" - Deinterlaced.mp4")
-            if info["interlaced"] and method=="QTGMC":
-                qtgmc(actual,target,info,profile,metadata=provenance(target,'Deinterlaced'))
-            else:
-                filters = ["-vf","bwdif=mode=send_field:parity=auto:deint=all"] if info["interlaced"] else []
-                comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'')
-                run_encoder(["-i",actual,"-map","0:v","-map","0:a?",*filters,*encode_options(comment,profile,provenance(target,'Deinterlaced')),target],info["seconds"],"VHS · MP4 erstellen")
-            validate(info,target)
+            def render_deinterlacing():
+                clock = clock_for(actual,info)
+                metadata = provenance(target,'Deinterlaced')
+                if info["interlaced"] and method=="QTGMC":
+                    qtgmc(actual,target,info,profile,metadata=metadata,**({'clock':clock} if clock else {}))
+                else:
+                    comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'')
+                    if clock:
+                        checkpointed_conversion(actual,target,info,clock,profile,comment,metadata)
+                    else:
+                        filters = ["-vf","bwdif=mode=send_field:parity=auto:deint=all"] if info["interlaced"] else []
+                        run_encoder(["-noautorotate","-i",actual,"-map","0:v:0","-map","0:a?",*filters,*encode_options(comment,profile,metadata),target],info["seconds"],"VHS · MP4 erstellen")
+            current_hash, allow_legacy = verified_stage(target,info,1,render_deinterlacing,input_hash=current_hash)
             rendered.append(("Deinterlaced",target))
             current = target
         if model:
             target = tmp/f"{stem} - {model}.mp4"
             current_info = probe(current)
-            upscale(current,target,current_info,profile,metadata=provenance(target,model),upscale_model=model)
-            validate(current_info,target,2,expected_model=model)
+            def render_upscaling():
+                clock = clock_for(current,current_info)
+                upscale(current,target,current_info,profile,metadata=provenance(target,model),upscale_model=model,
+                        **({'clock':clock} if clock else {}))
+            verified_stage(target,current_info,2,render_upscaling,input_hash=current_hash,
+                           allow_legacy=allow_legacy,expected_model=model)
             rendered.append((model,target))
             current = target
         if rendered:
+            check_cancel()
             transfers=[]
             for index,(stage,prepared) in enumerate(rendered):
                 top = index==len(rendered)-1
@@ -555,8 +800,10 @@ def process_job(cfg,job,logdir,db):
                         metadata_moves.append((library_store.identity(dest),backup))
                     if not prepared.resolve().is_relative_to(tmp.resolve()) and prepared.suffix.lower() in EXTENSIONS:
                         metadata_moves.append((library_store.identity(prepared),dest))
+            journal = dict(journal=persistent/'publication.json', hashes=hashes,
+                           relocations=metadata_moves) if persistent is not None else {}
             if confirmed is None:
-                publish(transfers,guards,logdir)
+                publish(transfers,guards,logdir,**journal)
             else:
                 def check_paths():
                     check_startup_path(cfg,path)
@@ -566,20 +813,18 @@ def process_job(cfg,job,logdir,db):
                         for location in (prepared,dest,backup):
                             if location is not None:
                                 check_startup_output(cfg,location)
-                publish(transfers,guards,logdir,check_paths=check_paths)
+                publish(transfers,guards,logdir,check_paths=check_paths,**journal)
             current=next(dest for prepared,dest,_ in transfers if prepared==current)
             for dest,checksum in hashes:
                 if sha(dest)!=checksum:
                     raise RuntimeError(f"Prüfsumme stimmt nicht: {dest}")
             relocations=[]
-            for old_identity,new_path in metadata_moves:
+            if persistent is None:
                 try:
-                    relocations.append(library_store.relocate(library,old_identity,new_path))
-                except (OSError,sqlite3.Error,ValueError) as error:
-                    warning=f'Video saved; family card relocation needs attention: {error}'
-                    relocations.append(dict(relocated=False,error=str(error),old_identity=old_identity,new_path=str(new_path)))
-                    emit('warning',message=warning)
-            db.execute("INSERT INTO runs VALUES (?,?,?,?,?)",(uuid.uuid4().hex,str(path),str(current),time.strftime("%Y-%m-%d %H:%M:%S"),
+                    relocations=checkpoints.relocate_metadata(output,metadata_moves,publication_warning)
+                except (OSError,sqlite3.Error) as error:
+                    publication_warning(f'Video saved; family card relocation needs attention: {error}')
+            db.execute("INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?)",(checkpoint_key or uuid.uuid4().hex,str(path),str(current),time.strftime("%Y-%m-%d %H:%M:%S"),
                        json.dumps({"actions":job["action"],"files":[{"path":str(p),"sha256":h} for p,h in hashes],"library_relocations":relocations},ensure_ascii=False)))
             db.commit()
         if cfg["ocr"]:
@@ -604,13 +849,37 @@ def processing_lock(lockpath):
         yield
 
 
-def locked_items(items, lockpath, streaming, errors):
+def publication_warning(message):
+    emit('warning',message=message)
+
+
+def batch_lock_path(cfg, output):
+    return Path(cfg['source'])/'.bearbeitung.lock' if cfg['archive'] else archive_layout.data_folder(output)/'.lauf.lock'
+
+
+def recover_checkpoint_publications(cfg):
+    output = Path(cfg['output']).resolve()
+    if not any((output/'.vhs-resume').glob('*/publication.json')):
+        return
+    normal_lock = batch_lock_path(cfg,output)
+    normal_lock.parent.mkdir(parents=True,exist_ok=True)
+    with processing_lock(normal_lock), processing_lock(output/'.vhs-resume.lock'):
+        checkpoints.recover_publications(output,warn=publication_warning)
+
+
+def locked_items(items, lockpath, streaming, errors, *, checkpoint_lock=None):
     for item in items:
         # Wait for the next candidate outside the lock. The caller closes this generator on exit.
         try:
-            with processing_lock(lockpath) if streaming else nullcontext():
+            with ExitStack() as held:
+                if streaming:
+                    held.enter_context(processing_lock(lockpath))
+                if checkpoint_lock is not None:
+                    held.enter_context(processing_lock(checkpoint_lock))
                 yield item
         except ProcessingBusy as error:
+            if not streaming:
+                raise
             if str(error) not in errors:
                 errors.append(str(error))
 
@@ -629,7 +898,7 @@ def process_batch(cfg, items, pause_file, notify, recheck_errors):
     if streaming:
         check_startup_output(cfg,logdir)
     logdir.mkdir(parents=True,exist_ok=True)
-    lockpath=Path(cfg["source"])/".bearbeitung.lock" if cfg["archive"] else logdir/".lauf.lock"
+    lockpath=batch_lock_path(cfg,output)
     limit=cfg["limit"] if streaming else 0
     count=failed=0
     with ExitStack() as batch:
@@ -643,10 +912,15 @@ def process_batch(cfg, items, pause_file, notify, recheck_errors):
             CREATE TABLE IF NOT EXISTS ocr_stamps(video INTEGER,second REAL,date TEXT,raw TEXT,PRIMARY KEY(video,second,date));
             CREATE TABLE IF NOT EXISTS ocr_scans(video INTEGER,fps REAL,next_sample INTEGER DEFAULT 0,done INTEGER DEFAULT 0,PRIMARY KEY(video,fps));
             """)
-        with closing(locked_items(items,lockpath,streaming,recheck_errors)) as ready:
+        checkpoint_lock = output/'.vhs-resume.lock' if cfg.get('_frame_resume') else None
+        with closing(locked_items(items,lockpath,streaming,recheck_errors,checkpoint_lock=checkpoint_lock)) as ready:
             for job, confirmed in ready:
+                if should_suspend():
+                    raise checkpoints.ShutdownRequested
                 if STOP_FILE.exists() or pause_file.exists():
                     break
+                if checkpoint_lock is not None:
+                    checkpoints.recover_publications(output,warn=publication_warning)
                 if streaming:
                     try:
                         check_startup_path(cfg,Path(job['path']))
@@ -675,27 +949,67 @@ def process_batch(cfg, items, pause_file, notify, recheck_errors):
                     emit("job",index=count,total=len(cfg["jobs"]),name=job["name"])
                 index=count
                 count+=1
+                key = None
                 try:
                     if not streaming:
                         sources=source_identities(job)
+                        snapshot=cfg.get('_source_identities')
+                        if snapshot is not None and any(snapshot.get(path)!=value for path,value in sources.items()):
+                            raise ValueError(f"{job['name']}: {translate(cfg.get('language', 'en'), 'startup.changed_after_check')}")
                         if preferences.is_complete(cfg,job):
                             emit("result",index=index,status="Fertig",detail="Bereits geprüft und abgeschlossen.")
                             continue
                     key=preferences.completion_key(cfg,job,source_identities=sources)
-                    dest=process_job(cfg,dict(job,_source_identities=sources) if streaming else job,logdir,db)
+                    worker_cfg = dict(cfg,_checkpoint_key=key) if cfg.get('_frame_resume') else cfg
+                    dest=process_job(worker_cfg,dict(job,_source_identities=sources) if streaming else job,logdir,db)
                     if streaming:
                         db.commit()
                     row=db.execute('SELECT details FROM runs WHERE input=? AND output=? ORDER BY rowid DESC LIMIT 1',(job['path'],dest)).fetchone()
                     outputs=[dest]
+                    details = json.loads(row[0]) if row else None
                     if row:
-                        outputs += [item['path'] for item in json.loads(row[0]).get('files',[])]
-                    preferences.record_success(cfg,job,outputs,key=key,source_identities=sources)
+                        outputs += [item['path'] for item in details.get('files',[])]
+                    publication = checkpoints.workspace(output,key)/'publication.json' if cfg.get('_frame_resume') else None
+                    transaction = json.loads(publication.read_text('utf8')) if publication and publication.is_file() else None
+                    def commit_publication():
+                        checkpoints.commit_publication(publication,transaction,cfg,job,sources)
+                    preferences.record_success(cfg,job,outputs,key=key,source_identities=sources,
+                                               publication_id=transaction['id'] if transaction else None,
+                                               before_record=commit_publication if transaction else None)
                     emit("result",index=index,status="Fertig",detail=dest)
+                    if cfg.get('_frame_resume'):
+                        try:
+                            if transaction and details is not None:
+                                details['library_relocations'] = checkpoints.relocate_metadata(
+                                    output,transaction['relocations'],publication_warning)
+                                db.execute('UPDATE runs SET details=? WHERE id=?',(json.dumps(details,ensure_ascii=False),key))
+                                db.commit()
+                            checkpoints.discard(output,key)
+                        except (OSError,sqlite3.Error) as cleanup_error:
+                            emit('warning',message=str(cleanup_error))
+                except checkpoints.ShutdownRequested:
+                    if db.in_transaction:
+                        db.rollback()
+                    if key and cfg.get('_frame_resume'):
+                        checkpoints.recover_publication(output,key,warn=publication_warning)
+                    raise
                 except InterruptedError:
+                    if db.in_transaction:
+                        db.rollback()
+                    if key and cfg.get('_frame_resume') and STOP_FILE.exists():
+                        checkpoints.recover_publication(output,key,warn=publication_warning)
+                        checkpoints.discard(output,key)
                     emit("result",index=index,status="Abgebrochen",detail="Temporäre Ausgabe verworfen.")
                     break
                 except Exception as exc:
                     failed+=1
+                    if db.in_transaction:
+                        db.rollback()
+                    if key and cfg.get('_frame_resume'):
+                        try:
+                            checkpoints.recover_publication(output,key,warn=publication_warning)
+                        except (OSError,ValueError,sqlite3.Error) as recovery_error:
+                            emit('warning',message=str(recovery_error))
                     if streaming:
                         with closing(preferences._completion_database()) as pending_db, pending_db:
                             pending_db.execute('UPDATE startup_pending SET last_failure=? WHERE profile=? AND path=?',
@@ -723,10 +1037,11 @@ def source_identities(job):
 
 
 def worker(config,event_file):
-    global EVENTS, JOB_EVENTS, STOP_FILE, OCR_RATE, OCR_PROFILE, POLICY, _POLICY_REPORTED, FFMPEG, FFPROBE
+    global EVENTS, JOB_EVENTS, STOP_FILE, SUSPEND_FILE, SHUTDOWN, OCR_RATE, OCR_PROFILE, POLICY, _POLICY_REPORTED, FFMPEG, FFPROBE
     EVENTS=open(event_file,"a",encoding="utf8",buffering=1)
     JOB_EVENTS=None
     cfg=json.loads(Path(config).read_text("utf8"))
+    cfg['_frame_resume'] = not cfg.get('scan_only')
     language = cfg.get('language', 'en')
 
     def notify(title_key, body):
@@ -740,6 +1055,7 @@ def worker(config,event_file):
 
     STOP_FILE=stop_file=Path(config).parent/"stop"
     pause_file=stop_file.with_name("pause")
+    SUSPEND_FILE=stop_file.with_name("suspend")
     OCR_RATE=float(cfg.get("ocr_rate",1.0))
     from vhs_studio.jobs.work_policy import WorkPolicy
     POLICY=WorkPolicy(cfg,Path(config).parent)
@@ -761,7 +1077,9 @@ def worker(config,event_file):
             jobs,errors=discover(cfg)
             emit("plan",jobs=jobs,errors=errors)
             return
+        recover_checkpoint_publications(cfg)
         with ExitStack() as stack:
+            SHUTDOWN = stack.enter_context(checkpoints.session_shutdown())
             scan=None
             recheck_errors=[]
             logdir=None
@@ -769,7 +1087,7 @@ def worker(config,event_file):
             if streaming:
                 from vhs_studio.jobs.startup_queue import StartupQueue
                 scan=stack.enter_context(StartupQueue(
-                    cfg, lambda: stop_file.exists() or pause_file.exists(), refresh_policy,
+                    cfg, lambda: stop_file.exists() or pause_file.exists() or should_suspend(), refresh_policy,
                     on_found=lambda job: emit("queued", recording=job)))
                 items=iter(scan)
                 first=next(items,None)
@@ -785,6 +1103,9 @@ def worker(config,event_file):
                        translate(language, 'notification.the_scheduled_video_batch_has_started'))
                 items=((job,None) for job in cfg["jobs"])
                 count,failed,logdir=process_batch(cfg,items,pause_file,notify,recheck_errors)
+            limit_reached = streaming and cfg['limit'] and count >= cfg['limit']
+            if should_suspend() and not STOP_FILE.exists() and not limit_reached:
+                raise checkpoints.ShutdownRequested
         scan_report={}
         if scan and not scan.stopped():
             missing,changed=scan.missing,scan.changed
@@ -799,7 +1120,7 @@ def worker(config,event_file):
         elif scan:
             missing,changed,errors=[],[],[]
             scan_report=dict(scan_complete=False,scan_errors=[],missing_outputs=[],changed_outputs=[])
-            if pause_file.exists() and cfg['limit'] and count >= cfg['limit']:
+            if (pause_file.exists() or should_suspend()) and limit_reached:
                 scan_report['scan_interrupted']=True
         if STOP_FILE.exists():
             emit("cancelled")
@@ -825,6 +1146,8 @@ def worker(config,event_file):
                        translate(language, 'notification.count_successful_failed_failed_the_scheduled', count=total-failed, failed=failed))
         if logdir is not None and not (scan and scan.stopped()):
             shutil.copyfile(event_file,logdir/("Lauf-"+time.strftime("%Y%m%d-%H%M%S")+".jsonl"))
+    except checkpoints.ShutdownRequested:
+        emit("suspended")
     except InterruptedError:
         emit("cancelled")
         notify('notification.vhs_studio_batch_cancelled', translate(language, 'notification.completed_outputs_have_been_kept'))
@@ -835,6 +1158,8 @@ def worker(config,event_file):
         raise
     finally:
         POLICY=None
+        SHUTDOWN=None
+        SUSPEND_FILE=None
         EVENTS.close()
         EVENTS=None
         if JOB_EVENTS:

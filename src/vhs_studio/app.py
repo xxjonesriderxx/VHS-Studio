@@ -143,6 +143,9 @@ class Studio(ctk.CTk):
         self.minsize(min(980, width), min(620, height))
         self.configure(fg_color=BG)
         self.proc = None
+        self._stop_requested = False
+        self._close_after_worker = False
+        self._checkpoint_unavailable = False
         self.plan = []
         self.run_config = None
         self.offset = 0
@@ -426,7 +429,7 @@ class Studio(ctk.CTk):
         self.scan_button.grid(row=0, column=0, padx=(0, 8))
         self.start_button = ctk.CTkButton(buttons, text=self.t('ui.start_restoration'), width=174, height=44, fg_color=EDGE, hover_color='#e8cc9c', text_color=BG, text_color_disabled=MUTED, font=('Inter', 13, 'bold'), state='disabled', command=self.start)
         self.start_button.grid(row=0, column=1)
-        self.stop_button = ctk.CTkButton(buttons, text=self.t('ocr_options.cancel'), width=100, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.stop, state='disabled')
+        self.stop_button = ctk.CTkButton(buttons, text=self.t('ui.stop_run'), width=100, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.stop, state='disabled')
         self.stop_button.grid(row=1, column=1, sticky='e', pady=(5, 0))
         self.pause_button = ctk.CTkButton(buttons, text=self.t('ui.pause_after_this_video'), width=160, height=32, fg_color='transparent', text_color=MUTED, hover_color=EDGE, command=self.pause_after_video, state='disabled')
         self.pause_button.grid(row=1, column=0, sticky='w', pady=(5, 0))
@@ -815,6 +818,8 @@ class Studio(ctk.CTk):
             raise ValueError(self.t('ui.please_finish_the_active_job_first'))
         if self.preview_dialog and self.preview_dialog.winfo_exists():
             raise ValueError(self.t('ui.please_close_the_preview_window_first'))
+        if self.observed_view:
+            self.leave_observed_job()
         self.plan = cfg['jobs']
         self.tree.delete(*self.tree.get_children())
         for index, job in enumerate(self.plan):
@@ -909,6 +914,9 @@ class Studio(ctk.CTk):
         self.events.touch()
         self.offset = 0
         self.scanning = scan
+        self._stop_requested = False
+        self._close_after_worker = False
+        self._checkpoint_unavailable = False
         self.finished = False
         self.workspaces = []
         self.publishing = False
@@ -972,12 +980,20 @@ class Studio(ctk.CTk):
         elif kind == 'warning':
             self.run_warnings.append(event['message'])
             self.write(self.t('ui.notice') + event['message'])
-            self.detail.configure(text=self.t('ui.publication_notices_are_shown_in_the'))
-            self.tabs.set(self.t('ui.log'))
-        elif kind == 'paused':
+            if event.get('checkpoint_unavailable'):
+                self._checkpoint_unavailable = True
+                self.detail.configure(text=self.t('run.resume_timing_unsupported'))
+            else:
+                self.detail.configure(text=self.t('ui.publication_notices_are_shown_in_the'))
+                self.tabs.set(self.t('ui.log'))
+        elif kind in ('paused','suspended'):
             self.finished = True
-            self.status.configure(text=self.t('ui.batch_paused_resume_remaining_recordings_from'))
-            self.detail.configure(text=self.t('ui.completed_outputs_are_kept'))
+            self.status.configure(text=self.t('job_observer.resumable' if kind=='suspended'
+                                             else 'ui.batch_paused_resume_remaining_recordings_from'))
+            if kind=='paused':
+                self.detail.configure(text=self.t('ui.completed_outputs_are_kept'))
+            else:
+                self.detail.configure(text=self.t('ui.resume_from_jobs'))
             self.write(self.status.cget('text'))
         elif kind == 'scan':
             self.status.configure(text=self.t('run.found_count', count=event['count']))
@@ -999,7 +1015,8 @@ class Studio(ctk.CTk):
             self.finished = True
         elif kind == 'job':
             self.publishing = False
-            self.stop_button.configure(state='normal')
+            self._checkpoint_unavailable = False
+            self.stop_button.configure(state='disabled' if self._stop_requested else 'normal')
             if 'recording' in event:
                 job=event['recording']
                 self.plan.append(job)
@@ -1017,9 +1034,16 @@ class Studio(ctk.CTk):
             self.progress.set(event['progress'])
             if event['progress'] < 1:
                 self.progress.start()
-            self.detail.configure(text=f"{self.t(event['label'])}  ·  {event['progress'] * 100:.0f} %")
+            if 'saved' in event:
+                self._checkpoint_unavailable = False
+                self.detail.configure(text=self.t('run.saved_progress', label=self.t(event['label']),
+                                                  progress=event['progress']*100, saved=event['saved']*100))
+            elif self._checkpoint_unavailable and event['label'] != 'Prüfsumme und Ablage':
+                self.detail.configure(text=self.t('run.resume_timing_unsupported'))
+            else:
+                self.detail.configure(text=f"{self.t(event['label'])}  ·  {event['progress'] * 100:.0f} %")
             self.publishing = event['label'] == translate('de', 'ui.checksum_verification_and_publishing')
-            self.stop_button.configure(state='disabled' if self.publishing else 'normal')
+            self.stop_button.configure(state='disabled' if self.publishing or self._stop_requested else 'normal')
         elif kind == 'result':
             self.tree.set(str(event['index']), 'status', self.t(event['status']))
             self.write(event['status'] + ' · ' + event['detail'])
@@ -1085,6 +1109,9 @@ class Studio(ctk.CTk):
                 if self.scanning:
                     shutil.rmtree(self.temp, ignore_errors=True)
                 self.sync_controls()
+                if self._close_after_worker:
+                    self._close_after_worker = False
+                    self.after_idle(self.close)
             for tree,label in ((self.tree,self.empty_queue),):
                 if tree.get_children():
                     label.place_forget()
@@ -1093,26 +1120,52 @@ class Studio(ctk.CTk):
             self.load_stamps(False)
         self.after(150, self.poll)
 
-    def stop(self):
+    def stop(self, *, closing=False):
         if self.observed_view and not self.proc:
-            if self.observed_view['can_cancel'] and not self.observed_view['publishing'] and messagebox.askyesno(
-                    self.t('ui.cancel_restoration'),self.t('ui.discard_the_current_temporary_output_and'),parent=self):
-                self.signal_observed_job('stop')
+            if self.observed_view['can_cancel'] and not self.observed_view['publishing']:
+                signal = self.stop_choice(self.observed_view.get('can_suspend', False))
+                if signal:
+                    self.signal_observed_job(signal)
             return
-        if not self.proc or self.publishing:
+        if not self.proc or self.publishing or self._stop_requested:
             return
-        if not messagebox.askyesno(self.t('ui.cancel_restoration'), self.t('ui.discard_the_current_temporary_output_and'), parent=self):
+        signal = self.stop_choice(not self.scanning)
+        if not signal:
             return
-        (self.temp / 'stop').touch()
+        if not self.proc:
+            if closing:
+                self.close()
+            return
+        try:
+            (self.temp / signal).touch()
+        except OSError as error:
+            messagebox.showerror(self.t('ui.stop_run'),str(error),parent=self)
+            return
+        self._stop_requested = True
+        self._close_after_worker = closing
         self.stop_button.configure(state='disabled')
-        self.status.configure(text=self.t('ui.stopping_the_run_safely'))
-        self.write(self.t('ui.cancellation_requested_current_file_operations_are'))
+        self.pause_button.configure(state='disabled')
+        key = 'ui.saving_for_resume' if signal == 'suspend' else 'ui.stopping_the_run_safely'
+        self.status.configure(text=self.t(key))
+        self.write(self.t(key))
+
+    def stop_choice(self, can_suspend):
+        if can_suspend:
+            choice = messagebox.askyesnocancel(self.t('ui.stop_run'),self.t('ui.stop_run_choices'),
+                                               default=messagebox.YES,parent=self)
+            return 'suspend' if choice is True else 'stop' if choice is False else None
+        if messagebox.askyesno(self.t('ui.cancel_restoration'), self.t('ui.discard_the_current_temporary_output_and'), parent=self):
+            return 'stop'
 
     def signal_observed_job(self, signal):
         from vhs_studio.jobs import local_jobs
         try:
             local_jobs.signal(self.observed_job_id,signal)
             self.observed_view['can_pause' if signal=='pause' else 'can_cancel']=False
+            if signal=='suspend':
+                self.observed_view['can_pause']=False
+                self.observed_view['can_suspend']=False
+                self.status.configure(text=self.t('ui.saving_for_resume'))
             self.sync_controls()
         except (OSError,ValueError,KeyError) as error:
             messagebox.showerror(self.t('ui.jobs_2'),str(error),parent=self)
@@ -1130,9 +1183,8 @@ class Studio(ctk.CTk):
             if self.publishing:
                 messagebox.showinfo(self.t('ui.publishing_in_progress'), self.t('ui.the_verified_output_is_being_published'), parent=self)
                 return
-            self.stop()
-            if self.proc and self.proc.poll() is None:
-                return
+            self.stop(closing=True)
+            return
         if self.tape_card.dirty() and not messagebox.askyesno(self.t('review.unsaved_recording_notes'),
                 self.t('ui.discard_unsaved_notes_and_close_vhs'), parent=self):
             return
@@ -1513,6 +1565,8 @@ class Studio(ctk.CTk):
         info=(self.t('app.runs_after_your_windows_sign_in'))
         self.label(dialog,tray_info+info+str(preferences.state_dir()),13,wraplength=645,justify='left').pack(anchor='w',padx=24,pady=8)
         status=preferences.read_json(preferences.state_dir()/'autostart-status.json')
+        if status.get('state')=='waiting_for_network':
+            self.label(dialog,'job_observer.waiting_for_network',13,MUTED).pack(anchor='w',padx=24,pady=8)
         if status:
             self.label(dialog,json.dumps(status,ensure_ascii=False)[:240],11,MUTED,wraplength=640,justify='left').pack(padx=24,pady=8)
         def apply(enabled):

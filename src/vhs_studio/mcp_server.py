@@ -133,7 +133,20 @@ def create_server():
         with (folder/"diagnostic.log").open("wb") as handle:
             proc=subprocess.Popen(args,stdout=handle,stderr=handle,creationflags=subprocess.CREATE_NO_WINDOW,env=env)
         record=dict(id=job_id,kind=kind,pid=proc.pid,process_time=psutil.Process(proc.pid).create_time(),created=time.time(),source=cfg["source"],output=cfg["output"],origin="autostart" if cfg.get("startup") else cfg["origin"],control_folder=str(folder.resolve()))
-        (folder/"job.json").write_text(json.dumps(record),encoding="utf8")
+        from vhs_studio.data.preferences import write_json
+        staged=folder/'launch.json'
+        target=folder/'job.json'
+        write_json(staged,record,durable=kind=='processing')
+        try:
+            # A worker may have finished its own registration before Popen returned.
+            if os.name=='nt':
+                staged.rename(target)
+            else:
+                os.link(staged,target)
+        except FileExistsError:
+            record=json.loads(target.read_text('utf8'))
+        finally:
+            staged.unlink(missing_ok=True)
         return record
 
     @mcp.tool()
@@ -386,7 +399,7 @@ def create_server():
 
     @mcp.tool()
     def resume_job(job_id: str) -> dict:
-        """Resume remaining files of a stopped paused batch as a NEW processing job. Completed videos are not repeated. Does not resume inside an encoder."""
+        """Resume a paused or interrupted batch as a new processing job. Verified video segments and completed recordings are reused."""
         return launch(local_jobs.resume_config(job_id),"processing")
 
     @mcp.tool()

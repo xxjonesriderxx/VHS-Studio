@@ -31,6 +31,7 @@ def snapshot(selected=None):
         controls=Path(row.get('control_folder',folder))
         row['pause_requested']=(controls/'pause').is_file()
         row['stop_requested']=(controls/'stop').is_file()
+        row['suspend_requested']=(controls/'suspend').is_file()
     return records
 
 
@@ -61,7 +62,8 @@ def view(record, language='de'):
     state=t('job_observer.running') if running else {
         'plan':t('job_observer.checked'),'done':t('job_observer.completed'),
         'paused':t('job_observer.paused'),'cancelled':t('job_observer.cancelled'),
-        'fatal':t('job_observer.failed')}.get(ending.get('event'),t('job_observer.interrupted'))
+        'fatal':t('job_observer.failed')}.get(ending.get('event'),
+            t('job_observer.resumable' if local_jobs.can_resume(record) else 'job_observer.interrupted'))
     dispatched=record.get('recordings') or cfg.get('jobs',[]) or (ending.get('jobs',[]) if kind=='scan' else [])
     jobs=[*dispatched,*record.get('queued',[])]
     if kind=='preview':
@@ -80,10 +82,14 @@ def view(record, language='de'):
     value=1 if ending.get('event')=='done' else max(0,min(1,float(progress.get('progress',0))))
     return dict(label=label,jobs=jobs,rows=rows,config=cfg,output=record.get('output',''),
         status=current.get('name',task)+' · '+state,
-        detail=progress.get('label') or ending.get('message') or state,
+        detail=(translate(language,'run.saved_progress',label=t(progress['label']),progress=progress['progress']*100,
+                          saved=progress['saved']*100) if 'saved' in progress
+                else t('run.resume_timing_unsupported') if running and record.get('checkpoint_unavailable')
+                else progress.get('label') or ending.get('message') or state),
         log=log,progress=value,indeterminate=running and not progress,running=running,
         work_mode=(record.get('policy') or {}).get('mode', cfg.get('cpu_mode')),
         can_set_policy=running and kind=='processing',
         publishing=running and progress.get('label')=='Prüfsumme und Ablage',
-        can_pause=running and kind=='processing' and not record.get('pause_requested'),
-        can_cancel=running and not record.get('stop_requested'))
+        can_pause=running and kind=='processing' and not record.get('pause_requested') and not record.get('suspend_requested'),
+        can_suspend=running and bool(record.get('segment_suspend')) and not record.get('suspend_requested'),
+        can_cancel=running and not record.get('stop_requested') and not record.get('suspend_requested'))

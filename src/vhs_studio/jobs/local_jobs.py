@@ -54,20 +54,21 @@ def register(config_path, event_path):
     else:
         folder = root() / uuid.uuid4().hex
         folder.mkdir(parents=True, exist_ok=True)
-    if not cfg.get("scan_only"):
+    if not cfg.get("scan_only") and '_source_identities' not in cfg:
         cfg["_source_identities"] = {str(Path(job[key]).resolve()):
             preferences.file_identity(job[key])[1:] for job in cfg.get("jobs", [])
             for key in ("path", "input") if Path(job[key]).is_file()}
-    preferences.write_json(folder / "config.json", cfg)
+    preferences.write_json(folder / "config.json", cfg, durable=not cfg.get('scan_only'))
     record = dict(id=folder.name, kind="scan" if cfg.get("scan_only") else "processing",
                   pid=os.getpid(), process_time=psutil.Process().create_time(), created=time.time(),
                   source=cfg["source"], output=cfg["output"],
                   origin="autostart" if cfg.get("startup") else cfg.get("origin", "gui"),
-                  control_folder=str(config_path.parent.resolve()))
+                  control_folder=str(config_path.parent.resolve()), frame_resume=not cfg.get('scan_only'),
+                  segment_suspend=not cfg.get('scan_only'))
     # Only the versioned bootstrap payload and a persistent control folder survive an update.
     record['live_update'] = (record['kind'] == 'processing' and config_path.parent.resolve() == folder.resolve()
                              and os.environ.get('VHS_STUDIO_BOOTSTRAP') == '1' and not getattr(sys, 'frozen', False))
-    preferences.write_json(folder / "job.json", record)
+    preferences.write_json(folder / "job.json", record, durable=record['frame_resume'])
     # The GUI receives its private stream; observers receive a persistent copy.
     mirror = None
     if event_path.resolve() != (folder / "events.jsonl").resolve():
@@ -116,7 +117,7 @@ def _event_summary(folder):
                 if not isinstance(event,dict):continue
                 kind = event.get("event")
                 summary["last"] = event
-                if kind in ("done", "fatal", "cancelled", "paused", "plan"):
+                if kind in ("done", "fatal", "cancelled", "paused", "suspended", "plan"):
                     summary["completion"] = event
                 if kind == "result":
                     position=next((i for i,row in enumerate(summary['results'])
@@ -125,9 +126,14 @@ def _event_summary(folder):
                     else:summary['results'][position]=event
                 if kind == "progress":
                     summary["progress"] = event
+                    if 'saved' in event:
+                        summary.pop('checkpoint_unavailable',None)
+                if kind == 'warning' and event.get('checkpoint_unavailable'):
+                    summary['checkpoint_unavailable']=True
                 if kind == 'job':
                     summary['current']=event
                     summary['progress']=None
+                    summary.pop('checkpoint_unavailable',None)
                     if 'recording' in event:
                         recording=event['recording']
                         summary.setdefault('recordings',[]).append(recording)
@@ -226,11 +232,13 @@ def list_recent(limit=20, *, include_running=False):
 
 
 def signal(job_id, kind):
-    if kind not in ("stop", "pause"):
+    if kind not in ("stop", "pause", "suspend"):
         raise ValueError("Unknown control signal.")
     state = status(job_id)
     if not state["running"] or state.get("completion"):
         raise ValueError("Job has already stopped.")
+    if kind == 'suspend' and not state.get('segment_suspend'):
+        raise ValueError('This worker cannot stop at a saved frame checkpoint.')
     folder = Path(state.get("control_folder", location(job_id)))
     # Read-only observers never need PID privileges. Actual controls only target
     # the private config directory recorded for this live worker.
@@ -255,11 +263,19 @@ def set_policy(job_id, *, mode):
     return dict(job_id=job_id,mode=mode)
 
 
+def can_resume(state):
+    if state['running'] or state.get('kind') != 'processing':
+        return False
+    ending = (state.get('completion') or {}).get('event')
+    return ending == 'paused' or (ending in (None, 'suspended') and state.get('frame_resume')
+                                   and not (Path(state['control_folder'])/'stop').exists())
+
+
 def resume_config(job_id):
     state = status(job_id)
     ending = state.get("completion") or {}
-    if state["running"] or ending.get("event") != "paused":
-        raise ValueError("Only a stopped, paused job can be resumed.")
+    if not can_resume(state):
+        raise ValueError("The job must be paused or interrupted before it can be resumed.")
     cfg = json.loads((location(job_id) / "config.json").read_text("utf8"))
     if cfg.get('upscale'):
         cfg.setdefault('upscale_model', 'OpenProteus')  # Legacy paused jobs had no model field.
@@ -268,12 +284,24 @@ def resume_config(job_id):
     if 'mode' in policy:
         cfg['cpu_mode']=normalize_mode(policy['mode'])
     if cfg.get("startup_queue"):
+        count = ending.get('next_index', sum(row.get('status') in ('Fertig','Fehler') for row in state['results']))
         if cfg["limit"]:
-            cfg["limit"]-=ending["next_index"]
+            cfg["limit"]-=count
             if cfg["limit"] <= 0:
                 raise ValueError("No remaining videos for this login.")
-        return dict(cfg, jobs=[], scan_only=False, startup=False, origin="resume")
-    remaining = cfg["jobs"][ending["next_index"]:]
+        resume_first = (state.get('current') or {}).get('recording', {}).get('path')
+        return dict(cfg, jobs=[], scan_only=False, startup=False, origin="resume", _resume_first=resume_first)
+    if ending.get('event') == 'paused':
+        remaining = cfg["jobs"][ending["next_index"]:]
+    else:
+        complete = {row['index'] for row in state['results'] if row.get('status')=='Fertig'}
+        remaining = [job for index,job in enumerate(cfg['jobs']) if index not in complete]
+        from vhs_studio.media.engine import recover_checkpoint_publications
+        recover_checkpoint_publications(cfg)
+        identities = cfg.get('_source_identities')
+        if identities:
+            remaining = [job for job in remaining if not preferences.has_receipt(
+                preferences.completion_key(cfg,job,source_identities=identities), verify=True)]
     if not remaining:
         raise ValueError("No remaining videos.")
     for job in remaining:

@@ -25,13 +25,17 @@ def database_for(output):
     return canonical
 
 
+def identity_key(path, size, mtime_ns):
+    raw = json.dumps([str(path).casefold(), size, mtime_ns])
+    return hashlib.sha256(raw.encode('utf8')).hexdigest()
+
+
 def identity(path):
     path = Path(path).expanduser().resolve()
     stat = path.stat()
     if not path.is_file():
         raise ValueError('Choose a video file.')
-    raw = json.dumps([str(path).casefold(), stat.st_size, stat.st_mtime_ns])
-    return dict(key=hashlib.sha256(raw.encode('utf8')).hexdigest(), path=str(path),
+    return dict(key=identity_key(path, stat.st_size, stat.st_mtime_ns), path=str(path),
                 size=stat.st_size, mtime_ns=stat.st_mtime_ns, device=stat.st_dev, inode=stat.st_ino)
 
 
@@ -51,8 +55,7 @@ def relocate(database, old_identity, new_video):
     if not isinstance(old_identity, dict) or not required.issubset(old_identity):
         raise ValueError('Relocation requires the captured original file identity.')
     old_path = Path(old_identity['path']).resolve()
-    raw = json.dumps([str(old_path).casefold(), old_identity['size'], old_identity['mtime_ns']])
-    if hashlib.sha256(raw.encode('utf8')).hexdigest() != old_identity['key']:
+    if identity_key(old_path, old_identity['size'], old_identity['mtime_ns']) != old_identity['key']:
         raise ValueError('Captured library identity does not match its original path.')
     current = identity(new_video)
     if current['key'] == old_identity['key']:

@@ -388,6 +388,35 @@ class CompletionReceipts(unittest.TestCase):
         return preferences.read_json(self.state/'autostart-status.json')
 
     @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_manual_resume_of_autostart_prioritizes_interrupted_recording(self):
+        from vhs_studio.jobs import local_jobs
+        from vhs_studio.media import engine
+
+        competing = self.make_job('aaaa-prior')
+        cfg = dict(self.cfg,startup_queue=True,startup=True,limit=1,jobs=[])
+        run = local_jobs.root()/('a'*32)
+        preferences.write_json(run/'config.json',cfg)
+        local_jobs.register(run/'config.json',run/'events.jsonl')
+        (run/'events.jsonl').write_text(
+            json.dumps(dict(event='job',index=0,recording=self.job))+'\n{"event":"suspended"}\n',encoding='utf8')
+        profile = preferences.startup_profile_key(cfg)
+        with closing(preferences._completion_database()) as db, db:
+            db.executemany('INSERT INTO startup_pending(profile,path,last_failure) VALUES(?,?,?)',
+                           [(profile,competing['path'],0),(profile,self.job['path'],1)])
+        with patch.object(local_jobs,'process_running',return_value=False):
+            resumed = local_jobs.resume_config(run.name)
+        next_run = local_jobs.root()/('b'*32)
+        preferences.write_json(next_run/'config.json',resumed)
+        processed = []
+        def render(settings,job,logdir,db):
+            processed.append(job['path'])
+            return str(self.publish_fixture(settings,job)[0])
+        with patch.object(engine.runtime,'prepare'), patch.object(engine,'probe',return_value=dict(seconds=1,interlaced=True)), \
+                patch.object(engine,'process_job',side_effect=render):
+            engine.worker(next_run/'config.json',next_run/'events.jsonl')
+        self.assertEqual(processed,[self.job['path']])
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
     def test_startup_processes_a_video_while_the_next_one_is_still_being_checked(self):
         from vhs_studio.jobs import job_observer, local_jobs
         from vhs_studio.media import engine
@@ -551,13 +580,17 @@ class CompletionReceipts(unittest.TestCase):
 
     @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
     def test_pause_after_limit_is_not_a_scan_error(self):
-        self.check_writer_is_idle(limit=1,pause=True)
+        self.check_writer_is_idle(limit=1,signal='pause')
+
+    @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
+    def test_suspend_after_limit_is_not_a_resumable_run(self):
+        self.check_writer_is_idle(limit=1,signal='suspend')
 
     @unittest.skipUnless(os.name=='nt','Login lock uses Windows.')
     def test_autostart_keeps_candidate_when_another_writer_acquires_the_lock(self):
         self.check_writer_is_idle(limit=2,competing=True)
 
-    def check_writer_is_idle(self, limit, pause=False, competing=False):
+    def check_writer_is_idle(self, limit, signal=None, competing=False):
         import msvcrt
         from vhs_studio.data import archive_layout
         from vhs_studio.jobs import local_jobs
@@ -612,9 +645,9 @@ class CompletionReceipts(unittest.TestCase):
                                 self.assertFalse(thread.is_alive(),'An occupied writer lock blocked background discovery')
                             msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
                             break
-                if pause:
+                if signal:
                     job_id=preferences.read_json(self.state/'autostart-status.json')['job_id']
-                    local_jobs.signal(job_id,'pause')
+                    local_jobs.signal(job_id,signal)
                     thread.join(3)
                     self.assertFalse(thread.is_alive(),'Pause waited for background discovery')
             finally:
@@ -622,8 +655,8 @@ class CompletionReceipts(unittest.TestCase):
                 thread.join(10)
         self.assertEqual(outcome[0]['completion']['total'],1 if competing else limit)
         self.assertEqual(outcome[0]['state'],'needs_attention' if competing else 'finished',outcome)
-        self.assertEqual(outcome[0]['completion']['scan_complete'],not pause)
-        if pause:
+        self.assertEqual(outcome[0]['completion']['scan_complete'],not signal)
+        if signal:
             self.assertTrue(outcome[0]['completion']['scan_interrupted'])
         if competing:
             self.assertEqual(self.startup()['completion']['total'],1)

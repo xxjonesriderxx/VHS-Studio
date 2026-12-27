@@ -33,14 +33,38 @@ def read_json(path, default=None):
     except (OSError, ValueError):
         return {} if default is None else default
 
-def write_json(path, value):
+
+def durable_move(source, target, *, replace=False):
+    if os.name == 'nt':
+        from ctypes import wintypes
+        move = ctypes.WinDLL('kernel32',use_last_error=True).MoveFileExW
+        move.argtypes = (wintypes.LPCWSTR,wintypes.LPCWSTR,wintypes.DWORD)
+        move.restype = wintypes.BOOL
+        write_through = 0x8  # MOVEFILE_WRITE_THROUGH
+        replace_existing = 0x1 if replace else 0
+        if not move(str(source),str(target),write_through | replace_existing):
+            raise ctypes.WinError(ctypes.get_last_error())
+    elif replace:
+        source.replace(target)
+    else:
+        source.rename(target)
+
+
+def write_json(path, value, *, durable=False):
     import uuid
     path=Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
-        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')
-        tmp.replace(path)
+        with tmp.open('w', encoding='utf8') as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+        if durable:
+            durable_move(tmp,path,replace=True)
+        else:
+            tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -162,6 +186,8 @@ def _completion_database():
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS completed_jobs(
                 key TEXT PRIMARY KEY, outputs TEXT NOT NULL, finished REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS publication_receipts(
+                key TEXT PRIMARY KEY, publication_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS startup_pending(
                 profile TEXT NOT NULL, path TEXT NOT NULL, last_failure REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY(profile, path));
@@ -205,6 +231,13 @@ def _current_outputs(identities):
         return False
 
 
+def has_receipt(key, *, verify=False, publication_id=None, required_outputs=()):
+    outputs = _stored_outputs(key, publication_id=publication_id)
+    if not verify:
+        return outputs is not None
+    return _current_outputs(outputs) and {str(path) for path in required_outputs}.issubset({row[0] for row in outputs})
+
+
 def _ocr_complete(cfg, job, identities):
     if not cfg.get('ocr'):
         return True
@@ -237,7 +270,8 @@ def _ocr_complete(cfg, job, identities):
     return False
 
 
-def record_success(cfg, job, outputs, *, key=None, source_identities=None, write_guard=nullcontext):
+def record_success(cfg, job, outputs, *, key=None, source_identities=None, publication_id=None,
+                   before_record=None, write_guard=nullcontext):
     """Validate original identities at their planned post-publication locations."""
     from vhs_studio.media.preflight import planned_transfers
     transfers=planned_transfers(cfg,job)
@@ -290,10 +324,16 @@ def record_success(cfg, job, outputs, *, key=None, source_identities=None, write
         raise ValueError('Completion is missing the matching finished OCR scan.')
     profile=startup_profile_key(cfg)
     with write_guard(), closing(_completion_database()) as db, db:
+        if before_record is not None:
+            before_record()
         # A replacement has a new identity at its old pathname; retain both lookups.
         for receipt_key in {key,current} - {None}:
-            db.execute('INSERT OR REPLACE INTO completed_jobs VALUES(?,?,?)',
+            db.execute('INSERT OR REPLACE INTO completed_jobs(key,outputs,finished) VALUES(?,?,?)',
                        (receipt_key,json.dumps(identities),time.time()))
+            if publication_id:
+                db.execute('INSERT OR REPLACE INTO publication_receipts VALUES(?,?)',(receipt_key,publication_id))
+            else:
+                db.execute('DELETE FROM publication_receipts WHERE key=?',(receipt_key,))
         for source,size,mtime,target in set(moves):
             db.execute('INSERT OR REPLACE INTO startup_output_moves VALUES(?,?,?,?)',(source,size,mtime,target))
             db.execute('''
@@ -371,11 +411,17 @@ def _legacy_match(cfg, job, ledger):
     return None
 
 
-def _stored_outputs(key):
+def _stored_outputs(key, *, publication_id=None):
     database=state_dir()/'completed-jobs.sqlite3'
     if database.is_file():
         with closing(sqlite3.connect(database,timeout=10)) as db:
-            row=db.execute('SELECT outputs FROM completed_jobs WHERE key=?',(key,)).fetchone()
+            if publication_id is None:
+                row=db.execute('SELECT outputs FROM completed_jobs WHERE key=?',(key,)).fetchone()
+            elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_receipts'").fetchone():
+                row=db.execute('''SELECT outputs FROM completed_jobs JOIN publication_receipts USING(key)
+                                  WHERE key=? AND publication_id=?''',(key,publication_id)).fetchone()
+            else:
+                row=None
         if row:
             try:
                 return _without_legacy_sidecars(json.loads(row[0]))
@@ -417,6 +463,7 @@ def run_startup(*, show_tray=False):
     root.mkdir(parents=True, exist_ok=True)
 
     cfg={}
+    job_id=previous=None
     with (root/'autostart.lock').open('a+b') as lock, ExitStack() as ui:
         lock.seek(0)
         try:
@@ -439,6 +486,27 @@ def run_startup(*, show_tray=False):
             from vhs_studio.jobs import local_jobs
             from vhs_studio.media.engine import worker
 
+            previous = read_json(root/'autostart-status.json').get('job_id')
+            interrupted = None
+            previous_config = None
+            if previous:
+                try:
+                    interrupted = local_jobs.status(previous)
+                    previous_config = read_json(local_jobs.location(previous)/'config.json')
+                except (OSError,ValueError,KeyError):
+                    pass
+            if (show_tray and interrupted and local_jobs.can_resume(interrupted) and previous_config
+                    and all(os.path.normcase(cfg[key])==os.path.normcase(previous_config.get(key,''))
+                            for key in ('source','output'))):
+                network_paths = [Path(cfg[key]) for key in ('source','output') if Path(cfg[key]).drive.startswith('\\\\')]
+                while any(not path.is_dir() for path in network_paths):
+                    if read_json(root/'autostart.json') != profile:
+                        return
+                    log_startup(state='waiting_for_network', job_id=previous)
+                    time.sleep(10)
+                if network_paths and read_json(root/'autostart.json') != profile:
+                    return
+
             options={key:value for key,value in cfg.items()
                      if key not in ('source','output','gentle','origin','startup','jobs','scan_only') and not key.startswith('_')}
             if options.get('upscale'):
@@ -446,6 +514,9 @@ def run_startup(*, show_tray=False):
             options.setdefault('limit', 2)
             cfg=scan_config(cfg['source'], cfg['output'], options)
             cfg.update(startup=True, startup_queue=True, scan_only=False, jobs=[])
+            if (interrupted and local_jobs.can_resume(interrupted) and previous_config
+                    and startup_profile_key(previous_config)==startup_profile_key(cfg)):
+                cfg['_resume_first'] = ((interrupted.get('current') or {}).get('recording') or {}).get('path')
             job_id=uuid.uuid4().hex
             folder=root/'jobs'/job_id
             config=folder/'config.json'
@@ -465,7 +536,7 @@ def run_startup(*, show_tray=False):
                     state='finished' if completion['total'] else 'nothing_pending'
             log_startup(state=state, job_id=job_id, completion=completion, results=status['results'])
         except Exception as error:
-            log_startup(state='error', error=str(error))
+            log_startup(state='error', job_id=job_id or previous, error=str(error))
             if cfg.get('notifications', True):
                 from vhs_studio.runtime.notifications import send
                 send(translate(cfg.get('language', 'en'), 'preferences.vhs_studio_auto_start_failed'), str(error))

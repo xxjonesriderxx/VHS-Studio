@@ -9,6 +9,7 @@ import sys
 import tempfile
 ROOT=resource_root()
 import unittest
+from unittest.mock import patch
 from vhs_studio.data import archive_layout as layout
 from vhs_studio.media import engine
 
@@ -18,7 +19,8 @@ FIXTURE=ROOT/'.checks/fixtures/test-source.mkv'
 class ArchiveLayoutTests(unittest.TestCase):
     @unittest.skipUnless(os.name=='nt' and FIXTURE.is_file() and engine.FFMPEG.is_file(), 'Generate the optional synthetic fixture with tools.make_fixture first.')
     def test_archive_layout_preserves_english_and_german_archives(self):
-        with tempfile.TemporaryDirectory(prefix='VHS-archive-check-') as directory:
+        with tempfile.TemporaryDirectory(prefix='VHS-archive-check-') as directory, \
+                patch.dict(os.environ,VHS_STUDIO_STATE_DIR=str(Path(directory)/'state')):
             for language in ('english','german'):
                 root=Path(directory)/language;root.mkdir()
                 if language=='german':

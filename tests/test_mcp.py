@@ -75,6 +75,19 @@ class MCPTools(unittest.TestCase):
             with self.assertRaises(ValueError):self.call('pause_job',job_id='a'*32)
             signal.assert_not_called()
 
+    def test_worker_registered_before_launcher_returns_stays_resumable(self):
+        from vhs_studio.jobs import local_jobs
+        scan_id,_ = self.scan()
+        def spawned(args, **kwargs):
+            local_jobs.register(Path(args[-2]),Path(args[-1]))
+            return SimpleNamespace(pid=os.getpid())
+        with patch.object(mcp_server.subprocess,'Popen',side_effect=spawned):
+            running = self.call('start_processing',scan_id=scan_id)
+        with patch.object(local_jobs,'process_running',return_value=False):
+            stopped = local_jobs.status(running['id'])
+        self.assertTrue(local_jobs.can_resume(stopped))
+        self.assertTrue(stopped['segment_suspend'])
+
     def test_existing_windows_text_streams_are_reconfigured_for_utf8_protocol(self):
         text='VHS – Übersicht'
         incoming=BytesIO(text.encode('utf8'));outgoing=BytesIO();errors=BytesIO()

@@ -30,6 +30,22 @@ class ProductUiTests(unittest.TestCase):
         language=patch.object(app.preferences,'system_language',return_value='de')
         language.start();self.addCleanup(language.stop)
 
+    def test_stop_and_close_offer_saving_or_discarding_the_work(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as directory:
+            for response, signal in [(True,'suspend'),(False,'stop'),(None,None)]:
+                with self.subTest(response=response):
+                    folder=Path(directory)/str(response)
+                    folder.mkdir()
+                    studio=SimpleNamespace(proc=object(),publishing=False,observed_view=None,scanning=False,
+                        _stop_requested=False,_close_after_worker=False,temp=folder,t=lambda key:key,
+                        stop_button=Mock(),pause_button=Mock(),status=Mock(),write=Mock())
+                    studio.stop_choice=lambda enabled:app.Studio.stop_choice(studio,enabled)
+                    with patch.object(app.messagebox,'askyesnocancel',return_value=response):
+                        app.Studio.stop(studio,closing=True)
+                    self.assertEqual(list(folder.iterdir()),[folder/signal] if signal else [])
+                    self.assertEqual(studio._close_after_worker,signal is not None)
+
     def test_copy_actions_use_the_active_destination_and_bilingual_workspace_notice(self):
         original = app.ctk.CTk.__init__
         def hidden(window, *args, **kwargs):

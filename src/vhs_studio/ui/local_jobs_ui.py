@@ -69,14 +69,20 @@ def open_jobs(parent, language="en", on_resume=None):
         live=bool(record and record["running"] and not ending and not state["pending"])
         pause.configure(state="normal" if live and record["kind"]=="processing" else "disabled")
         cancel.configure(state="normal" if live else "disabled")
-        resume.configure(state="normal" if record and not record["running"] and ending.get("event")=="paused" and not state["pending"] else "disabled")
+        resume.configure(state="normal" if record and local_jobs.can_resume(record) and not state["pending"] else "disabled")
         report.configure(state="normal" if record else "disabled")
 
     def act(kind):
         record=selected()
         if not record:return
-        if kind=="stop" and not messagebox.askyesno(t('local_jobs.cancel_job'),
-            t('local_jobs.the_active_temporary_output_is_discarded'),parent=window):return
+        if kind=="stop":
+            if record.get('segment_suspend'):
+                choice=messagebox.askyesnocancel(t('ui.stop_run'),t('ui.stop_run_choices'),
+                                                 default=messagebox.YES,parent=window)
+                if choice is None:return
+                if choice:kind='suspend'
+            elif not messagebox.askyesno(t('local_jobs.cancel_job'),
+                    t('local_jobs.the_active_temporary_output_is_discarded'),parent=window):return
         state["pending"]=True;controls()
         def run():
             try:
@@ -90,7 +96,8 @@ def open_jobs(parent, language="en", on_resume=None):
                     text=t('local_jobs.resumed_remaining_videos')
                 else:
                     result=local_jobs.signal(record["id"],kind)
-                    text=t('local_jobs.pause_requested_after_the_current_video') if kind=="pause" else t('local_jobs.cancellation_requested')
+                    text=t({'pause':'local_jobs.pause_requested_after_the_current_video',
+                            'stop':'local_jobs.cancellation_requested','suspend':'ui.saving_for_resume'}[kind])
                 state["result"]=(True,text,None)
             except Exception as error:state["result"]=(False,str(error),None)
         threading.Thread(target=run,daemon=True).start()
@@ -112,7 +119,7 @@ def open_jobs(parent, language="en", on_resume=None):
         ctk.CTkButton(preview,text=t('local_jobs.save_locally'),command=save).pack(padx=16,pady=(0,16))
 
     pause=ctk.CTkButton(bar,text=t('local_jobs.pause_after_video'),command=lambda:act("pause"),width=160)
-    cancel=ctk.CTkButton(bar,text=t('ocr_options.cancel'),command=lambda:act("stop"),width=100)
+    cancel=ctk.CTkButton(bar,text=t('ui.stop_run'),command=lambda:act("stop"),width=100)
     resume=ctk.CTkButton(bar,text=t('local_jobs.resume'),command=lambda:act("resume"),width=110)
     report=ctk.CTkButton(bar,text=t('local_jobs.support_summary'),command=export_report,width=150)
     for button in (pause,cancel,resume,report):button.pack(side="left",padx=(0,8))
@@ -147,7 +154,8 @@ def open_jobs(parent, language="en", on_resume=None):
                 ending=record.get("completion") or {}
                 status=t('job_observer.running') if record["running"] else {
                     "done":t('job_observer.completed'),"fatal":t('job_observer.failed'),"cancelled":t('job_observer.cancelled'),
-                    "paused":t('job_observer.paused'),"plan":t('local_jobs.scanned')}.get(ending.get("event"),t('job_observer.interrupted'))
+                    "paused":t('job_observer.paused'),"plan":t('local_jobs.scanned')}.get(ending.get("event"),
+                    t('job_observer.resumable' if local_jobs.can_resume(record) else 'job_observer.interrupted'))
                 if ending.get("event")=="done" and ending.get("failed",0):status=t('local_jobs.completed_with_errors')
                 values=(datetime.fromtimestamp(record["created"]).strftime("%Y-%m-%d %H:%M"),record.get("origin","api"),
                         t('local_jobs.scan') if record["kind"]=="scan" else t('job_observer.restoration'),status,

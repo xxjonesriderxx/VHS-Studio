@@ -101,6 +101,23 @@ the same job ID. Leave those payloads and shared job data readable by both
 versions until their workers finish. Incompatible shared schema migrations
 require an idle update.
 
+Constant-frame-rate restorations can keep verified video segments under
+`.vhs-resume` in the output folder. Segment manifests are committed after the
+encoded files are flushed. A replacement worker starts after the last verified
+range. To stop gracefully, choose to keep progress from the Stop run dialog.
+Open Jobs and choose Resume to pick up the restoration. If a stage cannot
+verify the source timing, the app shows that the stage will restart from its
+beginning. Use disposable clips and stop the worker process tree to test hard
+interruptions without rebooting Windows.
+
+The publication journal carries an ID for each attempt. Recovery checks the
+matching completion receipt and the outputs before removing the journal. If
+the operation was interrupted during publication or OCR, recovery can reverse
+the file moves and reuse the verified render. File checks leave journals alone.
+Keep the checkpoint recipe compatible across interface updates. Increment its
+schema when a change would produce different frames with the same model,
+dependencies and job settings.
+
 Build output goes to `bootstrap-dist/`. Dependency setup and component downloads
 are refused with `VHS_STUDIO_OFFLINE=1`; already prepared components still work.
 The source-only assets are distinct from a fully offline bundle. Third-party

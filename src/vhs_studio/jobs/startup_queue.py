@@ -234,7 +234,9 @@ class StartupQueue:
                 with self._write(), db:
                     db.execute('DELETE FROM startup_pending WHERE profile=? AND path=?',(self.profile,str(path)))
 
-        for saved in pending:
+        resume_first = self.cfg.get('_resume_first')
+        prioritized = ([resume_first] if resume_first else []) + pending
+        for saved in prioritized:
             try:
                 inspect(Path(saved))
             except InterruptedError:
