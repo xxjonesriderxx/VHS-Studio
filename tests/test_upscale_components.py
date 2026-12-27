@@ -13,6 +13,7 @@ class UpscaleComponents(unittest.TestCase):
             ({}, ['media']),
             (dict(upscale=True, scan_only=True), ['media']),
             (dict(upscale=True), ['media', 'realesrgan']),
+            (dict(upscale=True, upscale_model='Auto'), ['media', 'openproteus']),
             (dict(upscale=True, upscale_model='OpenProteus'), ['media', 'openproteus']),
         ]:
             with self.subTest(config=config), patch.object(runtime, 'ensure') as ensure:

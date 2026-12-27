@@ -34,9 +34,19 @@ class PlanTests(unittest.TestCase):
         cfg = dict(self.cfg, upscale_model='OpenProteus')
         plan = preflight.planned_transfers(cfg, self.job)
         self.assertEqual(Path(plan[-1]['target']).name, 'Tape - OpenProteus.mp4')
-        for model in ('OpenProteus', 'Real-ESRGAN'):
+        for model in ('OpenProteus', 'Real-ESRGAN', 'Upscaled Auto'):
             job = dict(self.job, path=f'Tape - {model}.mp4')
             self.assertEqual(preflight.planned_transfers(cfg, job), [])
+
+    def test_auto_plans_stable_destination_and_fallback_component(self):
+        cfg = dict(self.cfg, upscale_model='Auto')
+        plan = preflight.planned_transfers(cfg, self.job)
+        self.assertEqual(Path(plan[-1]['target']).name, 'Tape - Upscaled Auto.mp4')
+        state = dict(packs=[dict(name=name, present=False) for name in ('realesrgan', 'openproteus')])
+        with patch('vhs_studio.runtime.runtime_components.status', return_value=state), \
+             patch('vhs_studio.runtime.runtime_components.manifest', return_value={}):
+            lines = preflight.components_text('en', cfg).splitlines()
+        self.assertTrue(any(line.startswith('OpenProteus') and 'needed for this selection' in line for line in lines))
 
     def test_components_identify_the_selected_model(self):
         from vhs_studio.runtime import runtime_components as runtime

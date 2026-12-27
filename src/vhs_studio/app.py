@@ -55,9 +55,9 @@ from customtkinter.windows.widgets.core_rendering import DrawEngine
 # Use the library's font-independent renderer. Selection outlines must remain
 # visible when Windows cannot register the optional shapes font.
 DrawEngine.preferred_drawing_method='polygon_shapes'
-from vhs_studio.ui.ui_controls import MethodChoice, WorkspaceTabs, SettingsSidebar, SettingsSlider, LanguageMenu
+from vhs_studio.ui.ui_controls import MethodChoice, UpscaleMenu, WorkspaceTabs, SettingsSidebar, SettingsSlider, LanguageMenu
 from vhs_studio.ui.ui_guidance import Guidance
-from vhs_studio.media.models import DEFAULT_MODEL, MODELS
+from vhs_studio.media.models import DEFAULT_MODEL, MODEL_CHOICES
 from vhs_studio.ui.ui_theme import BG, PANEL, EDGE, TEXT, MUTED, ACCENT, SELECTED, install
 install()
 from tkinter import filedialog, messagebox, ttk
@@ -272,9 +272,10 @@ class Studio(ctk.CTk):
         ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=4, column=0, sticky='ew', pady=(0, 20))
         self.upscale = ctk.CTkSwitch(steps, text=self.t('ui.enhance_details'), font=('Inter', 14), command=self.invalidate)
         self.upscale.grid(row=5, column=0, sticky='w')
-        self.upscale_model = ctk.CTkOptionMenu(steps, values=list(MODELS), height=36, command=lambda _:self.invalidate())
-        self.upscale_model.set(DEFAULT_MODEL)
-        self.upscale_model.grid(row=6, column=0, sticky='ew', pady=(8, 4))
+        self.upscale_choice = tk.StringVar(value=DEFAULT_MODEL)
+        self.upscale_model = UpscaleMenu(steps, values=list(MODEL_CHOICES), variable=self.upscale_choice,
+                                         highlight=self.update_upscale_help, height=36, command=lambda _:self.invalidate())
+        self.upscale_model.grid(row=7, column=0, sticky='ew', pady=(4, 20))
         for widget in (self.upscale, self.upscale_model):
             widget.bind('<FocusIn>', self.ensure_focus_visible)
             widget.bind('<FocusIn>', lambda _, w=widget: w.configure(text_color=ACCENT))
@@ -284,8 +285,8 @@ class Studio(ctk.CTk):
         self.upscale_model.bind('<space>', self.upscale_model._clicked)
         self.upscale_model.bind('<Up>', self.change_upscale_model)
         self.upscale_model.bind('<Down>', self.change_upscale_model)
-        self.upscale_hint = self.label(steps, 'ui.requires_a_vulkan_gpu_model_downloads', 12, MUTED, wraplength=272, justify='left')
-        self.upscale_hint.grid(row=7, column=0, sticky='w', pady=(0, 20))
+        self.upscale_hint = self.label(steps, 'ui.upscale_auto_hint', 12, MUTED, wraplength=272, justify='left', height=60)
+        self.upscale_hint.grid(row=6, column=0, sticky='w', pady=(4, 0))
         ctk.CTkFrame(steps, height=1, fg_color=EDGE).grid(row=8, column=0, sticky='ew', pady=(0, 20))
         self.ocr = ctk.CTkSwitch(steps, text=self.t('ui.read_date_stamps'), font=('Inter', 14), command=self.invalidate)
         self.ocr.grid(row=9, column=0, sticky='w')
@@ -445,6 +446,8 @@ class Studio(ctk.CTk):
         for widget, key in ((self.rate, 'rate'), (self.copy_data_button, 'copydata'), (self.copy_prompt_button, 'copyprompt')):
             self.tooltips.append(Tooltip(widget, self.t(f'tooltip.{key}')))
         self.tooltips.append(Tooltip(self.output_profile,self.t('ui.av1_and_hevc_h_265_store')))
+        self.upscale_tooltip = Tooltip(self.upscale_model, self.t('tooltip.upscale_auto'))
+        self.upscale_choice.trace_add('write', lambda *_: self.update_upscale_help())
         for sequence in ('<Tab>', '<Shift-Tab>'):
             self.bind(sequence, lambda event:self.after_idle(self.ensure_focus_visible), add='+')
         self.after(50, lambda: self.focus_force())
@@ -568,7 +571,7 @@ class Studio(ctk.CTk):
         bottom = y+widget.winfo_height()
         if widget.master in (self.upscale, self.upscale_model):
             y = self.upscale.winfo_rooty()-canvas.winfo_rooty()
-            bottom = self.upscale_hint.winfo_rooty()+self.upscale_hint.winfo_height()-canvas.winfo_rooty()
+            bottom = self.upscale_model.winfo_rooty()+self.upscale_model.winfo_height()-canvas.winfo_rooty()
         delta = y-10 if y < 10 else bottom-canvas.winfo_height()+10 if bottom > canvas.winfo_height()-10 else 0
         if delta:
             canvas.yview_moveto(canvas.yview()[0]+delta/bounds[3])
@@ -594,6 +597,13 @@ class Studio(ctk.CTk):
             self.upscale_model.set(values[index % len(values)])
             self.invalidate()
         return 'break'
+
+    def update_upscale_help(self, model=None):
+        key = (model or self.upscale_model.get()).lower().replace('-', '_')
+        details = self.t(f'tooltip.upscale_{key}')
+        self.upscale_hint.configure(text=details if model else self.t(f'ui.upscale_{key}_hint'))
+        self.upscale_tooltip.leave()
+        self.upscale_tooltip.text = details
 
     def sync_controls(self):
         busy=bool(self.proc)
@@ -1044,6 +1054,8 @@ class Studio(ctk.CTk):
                 self.detail.configure(text=f"{self.t(event['label'])}  ·  {event['progress'] * 100:.0f} %")
             self.publishing = event['label'] == translate('de', 'ui.checksum_verification_and_publishing')
             self.stop_button.configure(state='disabled' if self.publishing or self._stop_requested else 'normal')
+        elif kind == 'upscale_selection':
+            self.write(event['message'])
         elif kind == 'result':
             self.tree.set(str(event['index']), 'status', self.t(event['status']))
             self.write(event['status'] + ' · ' + event['detail'])
@@ -1319,6 +1331,7 @@ class Studio(ctk.CTk):
             tooltip.text=trans(tooltip.text)
             if tooltip.widget is self.cpu:
                 tooltip.text=self.t('tooltip.cpu')
+        self.update_upscale_help()
         self.review_workspace.set_language(self.language)
         self.tape_card.set_language(self.language)
         self.guidance.refresh_language()
@@ -1349,7 +1362,7 @@ class Studio(ctk.CTk):
         if saved.get('method') in ('QTGMC','BWDIF'):
             self.method.set(saved['method'])
         model = saved.get('upscale_model')
-        self.upscale_model.set(model if isinstance(model, str) and model in MODELS else DEFAULT_MODEL)
+        self.upscale_model.set(model if model in MODEL_CHOICES else DEFAULT_MODEL)
         for name in ('deint','replace','upscale','ocr','recursive'):
             if name in saved:
                 getattr(self,name).select() if saved[name] else getattr(self,name).deselect()

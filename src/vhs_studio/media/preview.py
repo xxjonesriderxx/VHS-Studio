@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 from vhs_studio.media.archive_pass import document, existing_upscale
-from vhs_studio.media.models import is_processed, is_upscaled, model_name
+from vhs_studio.media.models import DEFAULT_MODEL, is_processed, is_upscaled, model_name, upscale_stage
 import shutil
 import subprocess
 import sys
@@ -130,13 +130,16 @@ def render(request, directory):
                                 *engine.encode_options(profile=profile), target], info['seconds'], 'Preview · '+method)
         engine.validate(info, target)
         current = target
+    model = None
     if cfg.get('upscale'):
         if current == sample and info['interlaced']:
             raise ValueError('Enable deinterlacing before upscaling an interlaced recording.')
         target = directory/'upscaled.mp4'
         current_info = engine.probe(current)
-        model = model_name(cfg)
-        metadata = document(current, engine.sha(current), target, current_info, dict(cfg, method=applied), model)
+        selection = model_name(cfg)
+        model = engine.resolve_upscale(current, current_info, selection, cfg.get('language','en'))
+        metadata = document(current, engine.sha(current), target, current_info, dict(cfg, method=applied),
+                            upscale_stage(selection), resolved_model=model)
         engine.upscale(current, target, current_info, profile=profile, metadata=metadata, upscale_model=model)
         engine.validate(current_info, target, 2, expected_model=model)
         current = target
@@ -159,7 +162,8 @@ def render(request, directory):
         raise ValueError('Source changed while creating the preview.')
     engine.check_cancel()
     return dict(path=str(target), source=str(source), start=start, seconds=final['seconds'],
-                fps=str(fps), width=lane_width * 2, height=lane_height, silent=True)
+                fps=str(fps), width=lane_width * 2, height=lane_height, silent=True,
+                **({'upscale_model': model} if model and model_name(cfg) == DEFAULT_MODEL else {}))
 
 
 def worker_main(request_path):

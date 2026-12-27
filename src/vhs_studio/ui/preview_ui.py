@@ -281,7 +281,9 @@ class PreviewDialog(ctk.CTkToplevel):
         if result_path.exists() and not session.cancelled_at:
             self.result = json.loads(result_path.read_text('utf8'))
             self.progress.set(1)
-            self.status.configure(text=self.words('preview.left_original_image_content_right_selected'))
+            model = self.result.get('upscale_model')
+            self.status.configure(text=translate(self.language, 'auto_upscale.preview_model', model=model) if model
+                                  else self.words('preview.left_original_image_content_right_selected'))
             self.play_button.configure(state='normal')
             self.pause_button.configure(state='normal')
             self.play()

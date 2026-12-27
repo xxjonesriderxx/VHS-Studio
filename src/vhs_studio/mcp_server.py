@@ -14,7 +14,7 @@ from typing import Literal
 import uuid
 
 from vhs_studio.app_version import VERSION
-from vhs_studio.media.models import DEFAULT_MODEL, MODELS
+from vhs_studio.media.models import DEFAULT_MODEL, MODEL_CHOICES
 from vhs_studio.i18n import available_languages
 from vhs_studio.jobs import local_jobs
 JOBS=local_jobs.root()
@@ -53,7 +53,7 @@ def options_model():
         output_profile: Literal["av1","restoration","compatible"]="restoration"
         replace: bool=False
         upscale: bool=False
-        upscale_model: Literal[*MODELS]=DEFAULT_MODEL
+        upscale_model: Literal[*MODEL_CHOICES]=DEFAULT_MODEL
         ocr: bool=False
         ocr_rate: Literal[0.25,0.5,1.0,2.0,4.0]=1.0
         ocr_profile: dict | None=Field(default=None,description="Null selects the four-corner default. New profiles use version=2 and mode=corners/bands/custom; corners has w/h fractions 0.01..0.5, custom has region x/y/w/h fractions. Format=dmy/mdy/month_name; year_rule=null/century1900/century2000. Explicit legacy version=1 profiles retain their old geometry. Two-digit years require an explicit rule.")

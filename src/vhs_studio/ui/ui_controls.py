@@ -1,5 +1,6 @@
 """Small, explicit choices without a decorative segmented-control backplate."""
 import customtkinter as ctk
+import tkinter as tk
 from math import atan2, cos, pi, sin
 import sys
 import ctypes
@@ -60,6 +61,79 @@ class LanguageMenu(ctk.CTkOptionMenu):
         self.set(value)
         if self._command is not None:
             self._command(value)
+
+
+class UpscaleMenu(ctk.CTkOptionMenu):
+    """Use a Tk list so hovering a choice can update the adjacent explanation."""
+
+    def __init__(self, parent, *, highlight, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.highlight = highlight
+        self.popup = None
+
+    def _clicked(self, event=None):
+        if self.popup:
+            self.close_popup()
+            return
+        if self.cget('state') == 'disabled':
+            return
+        values = self.cget('values')
+        popup = self.popup = tk.Toplevel(self)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.winfo_toplevel())
+        options = self.popup_options = tk.Listbox(popup, height=len(values), exportselection=False,
+                                                  bg=BG, fg=TEXT, selectbackground=SELECTED,
+                                                  selectforeground=ACCENT, highlightbackground=EDGE,
+                                                  highlightthickness=1, activestyle='none', font=('TkDefaultFont', 11))
+        options.insert('end', *values)
+        options.pack(fill='both', expand=True)
+        current = values.index(self.get())
+        options.selection_set(current)
+        options.activate(current)
+
+        def hover(event):
+            index = options.nearest(event.y)
+            self.highlight(values[index])
+            if options.curselection() == (index,):
+                return
+            options.selection_clear(0, 'end')
+            options.selection_set(index)
+            options.activate(index)
+
+        def accept(_):
+            selection = options.curselection()
+            if selection and self.cget('state') != 'disabled':
+                self.close_popup()
+                self._dropdown_callback(values[selection[0]])
+            return 'break'
+
+        options.bind('<Motion>', hover)
+        options.bind('<<ListboxSelect>>', lambda _: self.highlight(values[options.curselection()[0]])
+                     if options.curselection() else None)
+        options.bind('<ButtonRelease-1>', accept)
+        options.bind('<Return>', accept)
+        options.bind('<space>', accept)
+        options.bind('<Escape>', lambda _: self.close_popup() or 'break')
+        options.bind('<FocusOut>', lambda _: self.close_popup(restore_focus=False))
+        popup.update_idletasks()
+        height = options.winfo_reqheight()
+        x, top = self.winfo_rootx(), self.winfo_rooty()
+        y = top + self.winfo_height()
+        if y + height > self.winfo_screenheight():
+            y = top - height
+        popup.geometry(f'{self.winfo_width()}x{height}+{max(0, x)}+{max(0, y)}')
+        popup.deiconify()
+        options.focus_set()
+
+    def close_popup(self, *, restore_focus=True):
+        if self.popup is None:
+            return
+        popup, self.popup = self.popup, None
+        popup.destroy()
+        self.highlight(None)
+        if restore_focus:
+            self._canvas.focus_set()
 
 
 class MethodChoice(ctk.CTkFrame):

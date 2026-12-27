@@ -60,8 +60,8 @@ class MCPTools(unittest.TestCase):
             self.assertTrue(tool.description)
             json.dumps(tool.parameters)
         models=options['options_schema']['properties']['upscale_model']
-        self.assertEqual(models['default'],'Real-ESRGAN')
-        self.assertIn('OpenProteus',models['enum'])
+        self.assertEqual(models['default'],'Auto')
+        self.assertEqual(models['enum'], ['Auto', 'OpenProteus', 'Real-ESRGAN'])
         profiles=options['options_schema']['properties']['output_profile']
         self.assertEqual(profiles['default'],'restoration')
         self.assertEqual(profiles['enum'],['av1','restoration','compatible'])
