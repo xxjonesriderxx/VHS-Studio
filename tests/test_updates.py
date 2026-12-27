@@ -32,11 +32,24 @@ class UpdateTests(unittest.TestCase):
 
     def test_write_probe_requests_elevation_only_for_permission_failure(self):
         target = Path('VHS Studio.exe')
-        with patch('tempfile.TemporaryFile', side_effect=PermissionError):
+        with patch.object(updates.os, 'open', side_effect=PermissionError):
             self.assertTrue(updates.needs_elevation(target))
-        with patch('tempfile.TemporaryFile', side_effect=FileNotFoundError):
+        with patch.object(updates.os, 'open', side_effect=FileNotFoundError):
             with self.assertRaises(FileNotFoundError):
                 updates.needs_elevation(target)
+
+    def test_write_probe_does_not_retry_denied_directory(self):
+        # Unelevated administrators get os.access(dir, W_OK) == True on Windows,
+        # which kept tempfile.TemporaryFile retrying until TMP_MAX.
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'VHS Studio.exe'
+            with patch.object(updates.os, 'access', return_value=True), \
+                    patch.object(updates.os, 'open', side_effect=PermissionError) as attempt, \
+                    patch('tempfile.TMP_MAX', 5):
+                self.assertTrue(updates.needs_elevation(target))
+                attempt.assert_called_once()
+            self.assertFalse(updates.needs_elevation(target))
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Requires the Windows update helper')
     def test_cancelled_uac_leaves_the_original_open(self):

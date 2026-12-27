@@ -92,13 +92,22 @@ def stage(info, progress=None):
         tmp.unlink(missing_ok=True)
 
 def needs_elevation(target=None):
-    import tempfile
     target = target or running_executable()
+    # One exclusive create avoids tempfile's TMP_MAX retries when Windows denies
+    # writes but os.access(dir, W_OK) still reports True for unelevated admins.
+    probe = target.parent / f'.vhs-write-probe-{os.getpid()}-{os.urandom(8).hex()}.tmp'
     try:
-        with tempfile.TemporaryFile(dir=target.parent):
-            return False
+        descriptor = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except PermissionError:
         return True
+    try:
+        os.close(descriptor)
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+    return False
 
 
 def launch_helper(staged, info, restart_args=None, *, elevate=False, language='en', can_apply=None):
