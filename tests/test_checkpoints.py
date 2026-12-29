@@ -290,9 +290,37 @@ class RestorationCheckpoints(unittest.TestCase):
                      start_time='0.005313')
         info = dict(video=video,format=dict(start_time='0.000000'))
         pts = [5313,45313,85313]
-        def command(*args, **kwargs):
+        def command(args, **kwargs):
+            self.assertIn('packet=pts',args)
             return SimpleNamespace(stdout=json.dumps(dict(packets=[dict(pts=value) for value in pts])))
-        self.assertEqual(checkpoints.timing('source',info,command,'probe',check=lambda:None),(Fraction(25),3))
+        self.assertEqual(checkpoints.timing('source',info,command,'probe',check=lambda:None,
+                                            decode_fallback=True),(Fraction(25),3))
         self.assertEqual(checkpoints.video_delay(info),['-itsoffset','0.005313'])
         pts[1] += 5000
         self.assertIsNone(checkpoints.timing('source',info,command,'probe',check=lambda:None))
+
+    def test_decoded_frames_can_prove_timing_when_packet_pts_repeat(self):
+        video = dict(r_frame_rate='25/1',avg_frame_rate='25/1',time_base='1/1000',start_time='0')
+        info = dict(video=video,format=dict(start_time='0'))
+        packets = [dict(pts=value) for value in (0,0,0,120,40,80)]
+        frame_times = [0,40,80,120]
+        reads = []
+        def command(args, **kwargs):
+            if '-show_packets' in args:
+                reads.append('packets')
+                return SimpleNamespace(stdout=json.dumps(dict(packets=packets)),stderr=b'')
+            self.assertIn('frame=pts',args)
+            reads.append('frames')
+            frames = [dict(pts=value) if value is not None else {} for value in frame_times]
+            return SimpleNamespace(stdout=json.dumps(dict(frames=frames)),stderr=b'')
+        self.assertIsNone(checkpoints.timing('source',info,command,'probe',check=lambda:None))
+        self.assertEqual(reads,['packets'])
+        reads.clear()
+        self.assertEqual(checkpoints.timing('source',info,command,'probe',check=lambda:None,
+                                            decode_fallback=True),(Fraction(25),4))
+        self.assertEqual(reads,['packets','frames'])
+        for invalid in ([0,None,80,120],[0,0,80,120],[0,41,80,120],[0,80,40,120]):
+            with self.subTest(frame_times=invalid):
+                frame_times = invalid
+                self.assertIsNone(checkpoints.timing('source',info,command,'probe',check=lambda:None,
+                                                     decode_fallback=True))

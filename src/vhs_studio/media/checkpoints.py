@@ -2,6 +2,7 @@
 from fractions import Fraction
 from contextlib import contextmanager, suppress
 import hashlib
+from itertools import pairwise
 import json
 import math
 import os
@@ -212,8 +213,8 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def timing(source, info, command, ffprobe, *, check):
-    """Return the frame clock only when packet presentation times support it."""
+def timing(source, info, command, ffprobe, *, check, decode_fallback=False):
+    """Verify a constant frame clock using packet PTS or, when allowed, decoded PTS."""
     video = info['video']
     try:
         base = Fraction(video['time_base'])
@@ -223,26 +224,40 @@ def timing(source, info, command, ffprobe, *, check):
         return None
     if not 0 < base or start-file_start < -base:
         return None
-    packets = json.loads(command([ffprobe, '-v', 'error', '-select_streams', 'v:0',
-        '-show_packets', '-show_entries', 'packet=pts', '-of', 'json', source],
-        check=check, timeout=3600).stdout).get('packets', [])
-    if not packets or any(type(packet.get('pts')) is not int for packet in packets):
+
+    def read_pts(kind):
+        result = command([ffprobe, '-v', 'error', '-select_streams', 'v:0',
+            f'-show_{kind}s', '-show_entries', f'{kind}=pts', '-of', 'json', source],
+            check=check, timeout=3600)
+        if kind == 'frame' and result.stderr:
+            return []
+        times = [entry.get('pts') for entry in json.loads(result.stdout).get(kind+'s', [])]
+        return times if all(type(pts) is int for pts in times) else []
+
+    def verify(times):
+        if not times or abs(times[0]*base-start) > base or any(a >= b for a,b in pairwise(times)):
+            return None
+        # MP4 edit-list rounding can make avg_frame_rate slightly different from the packet clock.
+        for field in ('r_frame_rate','avg_frame_rate'):
+            try:
+                rate = Fraction(video[field])
+            except (KeyError, ValueError, ZeroDivisionError, TypeError):
+                continue
+            if not 0 < rate <= 120 or base > 1/rate:
+                continue
+            ticks = 1 / (rate * base)
+            if all(abs(pts-times[0]-index*ticks) < 1 for index,pts in enumerate(times)):
+                return rate, len(times)
         return None
-    times = sorted(packet['pts'] for packet in packets)
-    if abs(times[0]*base-start) > base or len(set(times)) != len(times):
+
+    clock = verify(sorted(read_pts('packet')))
+    if clock or not decode_fallback:
+        return clock
+    # MPEG-2 packets can carry repeated timestamps even when decoded frames are regular.
+    try:
+        return verify(read_pts('frame'))
+    except (RuntimeError, subprocess.TimeoutExpired):
         return None
-    # MP4 edit-list rounding can make avg_frame_rate slightly different from the packet clock.
-    for field in ('r_frame_rate','avg_frame_rate'):
-        try:
-            rate = Fraction(video[field])
-        except (KeyError, ValueError, ZeroDivisionError, TypeError):
-            continue
-        if not 0 < rate <= 120 or base > 1/rate:
-            continue
-        ticks = 1 / (rate * base)
-        if all(abs(pts-times[0]-index*ticks) < 1 for index,pts in enumerate(times)):
-            return rate, len(times)
-    return None
 
 
 def video_delay(info):

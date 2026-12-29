@@ -682,9 +682,10 @@ def process_job(cfg,job,logdir,db):
             raise ValueError('Saved restoration uses a different source or renderer. Existing segments were preserved.')
         if not owner.exists():
             write_json(owner,recipe,durable=True)
-    def clock_for(video_source, video_info):
+    def clock_for(video_source, video_info, *, decode_fallback=False):
         if persistent is not None:
-            clock = checkpoints.timing(video_source,video_info,command,FFPROBE,check=check_cancel)
+            clock = checkpoints.timing(video_source,video_info,command,FFPROBE,check=check_cancel,
+                                       decode_fallback=decode_fallback)
             if clock is None:
                 emit('warning', checkpoint_unavailable=True,
                      message=translate(cfg.get('language','en'),'run.resume_timing_unsupported'))
@@ -743,11 +744,12 @@ def process_job(cfg,job,logdir,db):
         emit("workspace",path=str(tmp))
         if deint:
             method = "QTGMC" if job["replace"] else cfg["method"]
+            use_qtgmc = info["interlaced"] and method=="QTGMC"
             target = tmp/(stem+" - Deinterlaced.mp4")
             def render_deinterlacing():
-                clock = clock_for(actual,info)
+                clock = clock_for(actual,info,decode_fallback=use_qtgmc)
                 metadata = provenance(target,'Deinterlaced')
-                if info["interlaced"] and method=="QTGMC":
+                if use_qtgmc:
                     qtgmc(actual,target,info,profile,metadata=metadata,**({'clock':clock} if clock else {}))
                 else:
                     comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'')

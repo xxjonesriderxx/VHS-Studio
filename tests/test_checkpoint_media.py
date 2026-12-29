@@ -58,6 +58,18 @@ class CheckpointMedia(unittest.TestCase):
         mean_error = sum(abs(a-b) for a,b in zip(before,after))/len(before)
         self.assertLess(mean_error,4)
 
+    def test_open_gop_matroska_has_regular_decoded_timestamps(self):
+        original, source = self.root/'input.mkv', self.root/'cut.mkv'
+        self.ffmpeg('-f','lavfi','-i','testsrc2=s=192x128:r=50:d=2',
+                    '-vf','tinterlace=mode=interleave_top,setfield=tff','-c:v','mpeg2video',
+                    '-flags:v','+ilme+ildct','-bf','2','-g','12',original)
+        # Cutting at an open GOP retains two leading B packets with the keyframe's PTS.
+        self.ffmpeg('-ss','0.84','-i',original,'-c','copy',source)
+        info = engine.probe(source)
+        self.assertIsNone(checkpoints.timing(source,info,engine.command,engine.FFPROBE,check=lambda:None))
+        self.assertEqual(checkpoints.timing(source,info,engine.command,engine.FFPROBE,check=lambda:None,
+                                            decode_fallback=True),(Fraction(25),38))
+
     def test_pal_dvd_and_transport_stream_keep_the_audio_lead(self):
         for suffix, mux in [('vob','dvd'),('ts','mpegts')]:
             with self.subTest(suffix=suffix):
