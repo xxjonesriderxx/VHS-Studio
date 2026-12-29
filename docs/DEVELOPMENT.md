@@ -69,9 +69,9 @@ python -m unittest discover -s tests -t .
 ```
 
 GUI and MCP checks skip when their optional application dependencies are absent.
-Media integration checks also need explicitly supplied local fixtures. The
-standard-library CI job still runs configuration, database, scheduling,
-publication-plan, security, parsing and update checks.
+Media integration checks also need explicitly supplied local fixtures. Source CI
+runs the automatic upscaling tests with NumPy and OpenCV alongside configuration,
+database, scheduling, publication-plan, security, parsing and update checks.
 
 Set `VHS_STUDIO_TEST_VIDEO` to an explicitly approved Desktop recording for real
 preview checks. Tests use temporary excerpts, preserve the recording and clean

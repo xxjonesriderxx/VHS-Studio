@@ -70,6 +70,13 @@ class CheckpointMedia(unittest.TestCase):
         self.assertEqual(checkpoints.timing(source,info,engine.command,engine.FFPROBE,check=lambda:None,
                                             decode_fallback=True),(Fraction(25),38))
 
+    def test_join_segments_in_output_folder_with_hash(self):
+        source = self.root/'input.mp4'
+        self.ffmpeg('-f','lavfi','-i','testsrc2=s=192x128:r=25:d=2','-c:v','libx264',source)
+        target = self.restore(source,self.root/"restored #1 O'Connor ä")
+        self.assertEqual(checkpoints.timing(target,engine.probe(target),engine.command,engine.FFPROBE,
+                                            check=lambda:None),(Fraction(25),50))
+
     def test_pal_dvd_and_transport_stream_keep_the_audio_lead(self):
         for suffix, mux in [('vob','dvd'),('ts','mpegts')]:
             with self.subTest(suffix=suffix):

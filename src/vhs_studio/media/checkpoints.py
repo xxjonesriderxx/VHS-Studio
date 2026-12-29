@@ -385,24 +385,27 @@ class Segments:
             if self.shutdown and self.shutdown():
                 raise ShutdownRequested
 
-        playlist = self.directory/'video.ffconcat'
         lines = ['ffconcat version 1.0']
         start = 0
         for number,entry in enumerate(self.entries):
-            lines.append(f"file '{self.part(number).name}'")
+            path = self.part(number).absolute().as_posix().replace("'", "'\\''")
+            lines.append(f"file 'file:{path}'")
             duration = (entry['end']-start) / self.rate
             lines.append(f'duration {float(duration):.6f}')
             start = entry['end']
-        playlist.write_text('\n'.join(lines)+'\n', encoding='ascii')
         partial = self.directory/f'{uuid.uuid4().hex}.partial.mp4'
         try:
             # Keep every frame on an exact track tick and allow an audio lead of less than one frame.
             timescale = self.rate.numerator * max(1, math.ceil(1_000_000/self.rate.numerator))
-            self.command([self.ffmpeg, '-n', '-nostdin', '-v', 'error', '-xerror', *video_delay(info), *video_input,
-                          '-f', 'concat', '-i', playlist, '-i', source, '-map', '0:v:0', '-map', '1:a?',
-                          '-c:v', 'copy', '-video_track_timescale', timescale, '-movie_timescale', 1_000_000,
-                          *audio_metadata, partial],
-                         check=check, timeout=3600)
+            # Feed our own playlist to FFmpeg without using its path as a URL base.
+            with tempfile.TemporaryFile() as playlist:
+                playlist.write(('\n'.join(lines)+'\n').encode('utf8'))
+                playlist.seek(0)
+                self.command([self.ffmpeg, '-n', '-nostdin', '-v', 'error', '-xerror', *video_delay(info), *video_input,
+                              '-f', 'concat', '-safe', '0', '-protocol_whitelist', 'pipe,file', '-i', 'pipe:0',
+                              '-i', source, '-map', '0:v:0', '-map', '1:a?', '-c:v', 'copy',
+                              '-video_track_timescale', timescale, '-movie_timescale', 1_000_000, *audio_metadata, partial],
+                             stdin=playlist, check=check, timeout=3600)
             out = inspect(partial)
             if timing(partial,out,self.command,self.ffprobe,check=check) != (self.rate,self.count):
                 raise ValueError('Joined video has an unexpected frame timeline.')

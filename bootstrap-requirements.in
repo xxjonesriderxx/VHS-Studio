@@ -7,6 +7,7 @@ vsjetpack==2.2.7
 VapourSynth==82
 scipy==1.18.1
 numpy==2.5.4
+opencv-python==5.1.0.95
 psutil==7.2.2
 dfttest2==11.1.1
 upscale-ncnn-py==1.2.0

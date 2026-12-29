@@ -4,7 +4,7 @@ A Windows app for restoring and organising VHS recordings you’ve already digit
 
 [Download VHS Studio for Windows 10 and 11 (64-bit)](https://github.com/xxjonesriderxx/VHS-Studio/releases/latest)
 
-![VHS Studio showing the recording and destination folders, restoration options and processing queue](assets/screenshots/vhs-studio.png)
+![VHS Studio showing the restoration settings, automatic upscaling and processing queue](assets/screenshots/vhs-studio.png)
 
 ## What you can do
 
@@ -21,7 +21,7 @@ Run the standalone **EXE**, or extract the **portable ZIP** and open `VHS Studio
 2. Try **Deinterlacing** if you see comb-like lines. Select **Check files**, then **Processing plan** to see where the result will go. For a preview, use **Try a short excerpt → Create comparison**.
 3. Select **Start restoration**, then **Open output** when the finished video is ready.
 
-To double the width and height, turn on **Upscaling (2×)** and choose **Real-ESRGAN** (default) or **OpenProteus**. Both require a Vulkan GPU. The first preview or export downloads the selected model automatically. Compare a short excerpt to see which looks better on your tape.
+To double the width and height, turn on **Upscaling (2×)**. **Auto** samples each recording and chooses one model for the whole video. You can also choose **Real-ESRGAN** or **OpenProteus** yourself. Upscaling requires a Vulkan GPU and downloads models on first use. The preview compares a short excerpt, so Auto may choose a different model for the full recording.
 
 Standard export keeps the source in place. **Update family archive** can move source recordings and earlier versions after verifying the new output. Camera-date findings and notes are stored separately from the video in `_Administration/VHS-Studio` under the destination folder.
 
@@ -35,4 +35,4 @@ Open **How it works** for guidance in the app. In **Settings**, choose **Check f
 
 ## License
 
-VHS Studio’s code uses the [MIT license](LICENSE). The optional OpenProteus model is licensed for noncommercial use under **CC BY-NC 4.0**. [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
+VHS Studio’s code uses the [MIT license](LICENSE). **Auto** can use OpenProteus, which is licensed for noncommercial use under **CC BY-NC 4.0**. Select **Real-ESRGAN** directly to use that model for the entire job. [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
