@@ -34,6 +34,7 @@ SOURCE_FILES = (
     'src/vhs_studio/mcp_server.py',
     'src/vhs_studio/media/__init__.py',
     'src/vhs_studio/media/archive_pass.py',
+    'src/vhs_studio/media/auto_upscale.py',
     'src/vhs_studio/media/checkpoints.py',
     'src/vhs_studio/media/engine.py',
     'src/vhs_studio/media/inference_backend.py',
