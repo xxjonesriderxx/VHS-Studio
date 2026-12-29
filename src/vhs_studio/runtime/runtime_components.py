@@ -14,7 +14,7 @@ import zipfile
 import uuid
 
 from vhs_studio.paths import resource_root
-from vhs_studio.media.models import MODELS, model_name
+from vhs_studio.media.models import DEFAULT_MODEL, FALLBACK_MODEL, MODELS, model_name
 ROOT=resource_root()
 EXE_DIR=Path(os.environ['VHS_STUDIO_EXE']).resolve().parent if os.environ.get('VHS_STUDIO_BOOTSTRAP')=='1' and os.environ.get('VHS_STUDIO_EXE') else (Path(sys.executable).parent if getattr(sys,'frozen',False) else ROOT)
 _ready={}
@@ -234,7 +234,8 @@ def prepare(config, progress=None):
         ensure('qtgmc',progress)
         activate_qtgmc()
     if config.get('upscale'):
-        ensure(MODELS[model_name(config)][0],progress)
+        selection = model_name(config)
+        ensure(MODELS[FALLBACK_MODEL if selection == DEFAULT_MODEL else selection][0],progress)
 
 def status():
     data=manifest()

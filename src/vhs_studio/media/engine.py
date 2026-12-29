@@ -23,7 +23,7 @@ from vhs_studio.data import archive_layout
 from vhs_studio.data.preferences import durable_move
 from vhs_studio.media import checkpoints
 from vhs_studio.media.archive_pass import document, existing_upscale, read_document
-from vhs_studio.media.models import MODELS, STAGE, is_processed, is_upscaled, model_name
+from vhs_studio.media.models import DEFAULT_MODEL, MODELS, STAGE, is_processed, is_upscaled, model_name, upscale_stage
 
 from vhs_studio.paths import resource_root
 ROOT = resource_root()
@@ -433,22 +433,65 @@ def qtgmc(source, target, info, profile=None, metadata=None, *, clock=None):
                     proc.wait()
                 raise
 
-def upscale(source, target, info, profile=None, *, metadata, upscale_model, clock=None):
+def upscale_size(info):
+    video = info['video']
+    sar = sample_aspect(video)
+    return round(video['width'] * sar / 2) * 2, video['height']
+
+
+def load_upscale_model(upscale_model):
     from vhs_studio.media.inference_backend import load
+    wrapped = load()
+    model = runtime.asset(*MODELS[upscale_model])
+    net = wrapped.UPSCALEWrapped(0, False, 2)
+    net.set_parameters(128, 2)
+    if net.load(str(model)+'.param', str(model)+'.bin'):
+        raise RuntimeError(f"{upscale_model}: NCNN could not load the model.")
+    return wrapped, net
+
+
+def resolve_upscale(source, info, selection, language='en'):
+    if selection != DEFAULT_MODEL:
+        return selection
+    emit('progress', progress=0, label=translate(language, 'auto_upscale.analysing'))
+    began = time.monotonic()
+    try:
+        from vhs_studio.media.auto_upscale import choose
+    except ImportError:
+        from vhs_studio.media.models import FALLBACK_MODEL
+        model, reason, wins, samples = FALLBACK_MODEL, 'unavailable', 0, 0
+    else:
+        model, reason, wins, samples = choose(source, info)
+    emit('upscale_selection', model=model, reason=reason, wins=wins, samples=samples,
+         elapsed_seconds=round(time.monotonic()-began, 2),
+         message=translate(language, f'auto_upscale.{reason}', model=model, wins=wins, samples=samples))
+    return model
+
+
+def checkpoint_upscale_model(source, info, selection, language, saved, input_hash):
+    if selection != DEFAULT_MODEL or saved is None:
+        return resolve_upscale(source, info, selection, language)
+    from vhs_studio.data.preferences import write_json
+    previous = json.loads(saved.read_text('utf8')) if saved.is_file() else {}
+    if (isinstance(previous, dict) and previous.get('input') == input_hash
+            and isinstance(previous.get('model'), str) and previous['model'] in MODELS):
+        model = previous['model']
+        emit('upscale_selection', model=model, reason='resumed',
+             message=translate(language, 'auto_upscale.resumed', model=model))
+        return model
+    model = resolve_upscale(source, info, selection, language)
+    write_json(saved, dict(input=input_hash, model=model), durable=True)
+    return model
+
+
+def upscale(source, target, info, profile=None, *, metadata, upscale_model, clock=None):
     if existing_upscale(info):
         raise ValueError("Video already upscaled. Choose the original recording.")
     if not metadata or metadata['processing'].get('upscale_model') != upscale_model:
         raise ValueError("Upscale metadata must match the selected model.")
-    wrapped=load()
-    video = info["video"]
-    sar = sample_aspect(video)
-    width, height = round(video["width"] * sar / 2) * 2, video["height"]
-    fps = Fraction(video["avg_frame_rate"])
-    model = runtime.asset(*MODELS[upscale_model])
-    net = wrapped.UPSCALEWrapped(0, False, 2)
-    net.set_parameters(128, 2)
-    if net.load(str(model)+".param", str(model)+".bin"):
-        raise RuntimeError(f"{upscale_model}: NCNN could not load the model.")
+    wrapped, net = load_upscale_model(upscale_model)
+    width, height = upscale_size(info)
+    fps = Fraction(info['video']['avg_frame_rate'])
     size = width*height*3
 
     def upscale_frame(data, index):
@@ -649,12 +692,13 @@ def process_job(cfg,job,logdir,db):
     if job["replace"] and (upscaled or existing_upscale(probe(path))):
         raise ValueError("Video already upscaled. Scan the folder again.")
     deint = job["replace"] or (cfg["deinterlace"] and not upscaled and not is_processed(path.stem))
-    model = model_name(cfg) if cfg['upscale'] and not upscaled else None
-    rotation = video_rotation(info['video']) if deint or model else 0
+    selection = model_name(cfg) if cfg['upscale'] and not upscaled else None
+    final_stage = upscale_stage(selection)
+    rotation = video_rotation(info['video']) if deint or selection else 0
     if upscaled and not cfg['ocr']:
         raise ValueError("Video already upscaled. Scan the folder again.")
-    source_hash=sha(actual) if deint or model else None
-    checkpoint_key = cfg.get('_checkpoint_key') if deint or model else None
+    source_hash=sha(actual) if deint or selection else None
+    checkpoint_key = cfg.get('_checkpoint_key') if deint or selection else None
     persistent = checkpoints.workspace(output,checkpoint_key) if checkpoint_key else None
     if persistent is not None:
         from vhs_studio.data.preferences import write_json
@@ -664,8 +708,9 @@ def process_job(cfg,job,logdir,db):
         if deint and (job['replace'] or cfg['method']=='QTGMC'):
             packs.append('qtgmc')
             packages.append('vsjetpack')
-        if model:
-            packs.append(MODELS[model][0])
+        if selection:
+            candidates = MODELS if selection == DEFAULT_MODEL else (selection,)
+            packs.extend(MODELS[name][0] for name in candidates)
             packages.append('upscale-ncnn-py')
         installed = {}
         for package in packages:
@@ -729,11 +774,11 @@ def process_job(cfg,job,logdir,db):
             return digest, False
         return None, False
 
-    def provenance(target,stage):
+    def provenance(target,stage,*,resolved_model=None):
         method=('QTGMC' if job['replace'] else cfg['method']) if deint and info['interlaced'] else deinterlacing_method(info)
-        selected=dict(cfg,deinterlace=bool(deint),replace=bool(job['replace']),method=method,upscale=stage==model)
-        name=path.name if cfg['archive'] and job['replace'] and stage=='Deinterlaced' and not model else target.name
-        return document(actual.name,source_hash,name,info,selected,stage)
+        selected=dict(cfg,deinterlace=bool(deint),replace=bool(job['replace']),method=method,upscale=stage==final_stage)
+        name=path.name if cfg['archive'] and job['replace'] and stage=='Deinterlaced' and not selection else target.name
+        return document(actual.name,source_hash,name,info,selected,stage,resolved_model=resolved_model)
     with nullcontext(persistent) if persistent is not None else tempfile.TemporaryDirectory(prefix=".vhs-",dir=output) as directory:
         tmp, current, rendered = Path(directory),actual,[]
         current_hash, allow_legacy = source_hash, True
@@ -761,16 +806,21 @@ def process_job(cfg,job,logdir,db):
             current_hash, allow_legacy = verified_stage(target,info,1,render_deinterlacing,input_hash=current_hash)
             rendered.append(("Deinterlaced",target))
             current = target
-        if model:
-            target = tmp/f"{stem} - {model}.mp4"
+        if selection:
+            target = tmp/f"{stem} - {final_stage}.mp4"
             current_info = probe(current)
+            saved = target.with_suffix('.model.json') if persistent is not None else None
+            model = checkpoint_upscale_model(current, current_info, selection, cfg.get('language','en'), saved, current_hash)
             def render_upscaling():
+                if selection == DEFAULT_MODEL:
+                    runtime.ensure(MODELS[model][0], lambda *_: check_cancel())
                 clock = clock_for(current,current_info)
-                upscale(current,target,current_info,profile,metadata=provenance(target,model),upscale_model=model,
+                upscale(current,target,current_info,profile,metadata=provenance(target,final_stage,resolved_model=model),upscale_model=model,
                         **({'clock':clock} if clock else {}))
-            verified_stage(target,current_info,2,render_upscaling,input_hash=current_hash,
-                           allow_legacy=allow_legacy,expected_model=model)
-            rendered.append((model,target))
+            binding = [current_hash, model] if selection == DEFAULT_MODEL else current_hash
+            verified_stage(target,current_info,2,render_upscaling,input_hash=binding,
+                           allow_legacy=allow_legacy and selection != DEFAULT_MODEL,expected_model=model)
+            rendered.append((final_stage,target))
             current = target
         if rendered:
             check_cancel()

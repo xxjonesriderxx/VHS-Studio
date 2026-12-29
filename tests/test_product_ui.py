@@ -204,12 +204,14 @@ class ProductUiTests(unittest.TestCase):
                 studio.source.insert(0, directory)
                 studio.output.insert(0, str(Path(directory)/'out'))
                 menu = studio.upscale_model
-                self.assertEqual(menu.get(), 'Real-ESRGAN')
+                self.assertEqual(menu.get(), 'Auto')
+                self.assertEqual(menu.cget('values'), ['Auto', 'OpenProteus', 'Real-ESRGAN'])
+                self.assertIn('Immerkær', studio.upscale_tooltip.text)
                 self.assertEqual(menu.cget('state'), 'disabled')
                 studio.upscale.toggle()
                 self.assertEqual(menu.cget('state'), 'normal')
                 preview = SimpleNamespace(config_snapshot=studio.config())
-                self.assertIn('Real-ESRGAN 2×', PreviewDialog.method_text(preview))
+                self.assertIn('Auto 2×', PreviewDialog.method_text(preview))
                 studio.plan = [dict(name='test')]
                 studio.geometry('980x620')
                 studio.update()
@@ -222,6 +224,17 @@ class ProductUiTests(unittest.TestCase):
                 menu._canvas.event_generate('<Down>')
                 self.assertFalse(studio.plan)
                 self.assertEqual(studio.config()['upscale_model'], 'OpenProteus')
+                menu._clicked()
+                try:
+                    studio.update()
+                    dropdown = menu.popup_options
+                    dropdown.event_generate('<Motion>', x=12, y=dropdown.bbox(2)[1]+4)
+                    studio.update()
+                    self.assertIn('Real-ESRGAN', studio.upscale_hint.cget('text'))
+                    self.assertIn('Mehrfaches', studio.upscale_tooltip.text)
+                    self.assertEqual(menu.get(), 'OpenProteus')
+                finally:
+                    menu.close_popup()
                 saved = studio.settings_snapshot()
                 menu.set('Real-ESRGAN')
                 studio.restore_settings(saved)
@@ -229,7 +242,7 @@ class ProductUiTests(unittest.TestCase):
                 self.assertEqual(menu.get(), 'OpenProteus')
                 self.assertIn('OpenProteus 2×', PreviewDialog.method_text(preview, studio.config()))
                 studio.restore_settings(dict(saved, upscale_model='unknown'))
-                self.assertEqual(menu.get(), 'Real-ESRGAN')
+                self.assertEqual(menu.get(), 'Auto')
             finally:
                 dispose(studio)
 

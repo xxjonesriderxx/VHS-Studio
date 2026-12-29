@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from vhs_studio.app_version import REPOSITORY, VERSION
-from vhs_studio.media.models import MODELS, model_name
+from vhs_studio.media.models import DEFAULT_MODEL, MODELS, model_name
 
 
 def read_document(info):
@@ -30,9 +30,12 @@ def existing_upscale(info):
     return 'OpenProteus' if processing.get('upscale') is True else None
 
 
-def document(source_name, source_hash, output_name, info, config, stage):
+def document(source_name, source_hash, output_name, info, config, stage, *, resolved_model=None):
     # Embedded before hashing; the completed file's own checksum belongs in the DB.
-    model = model_name(config) if config.get("upscale") else None
+    selection = model_name(config) if config.get("upscale") else None
+    model = resolved_model if selection == DEFAULT_MODEL else selection
+    if selection and model not in MODELS:
+        raise ValueError('Upscale provenance needs the actual model')
     return {
         "format": "VHS Studio provenance", "schema": 2, 'app_version': VERSION,
         "app_repository": f"https://github.com/{REPOSITORY}",
@@ -41,6 +44,7 @@ def document(source_name, source_hash, output_name, info, config, stage):
         "processing": {"deinterlacing": config.get("method"),
                        "upscale": bool(config.get("upscale")),
                        "upscale_model": model,
+                       **({"upscale_selection": selection} if selection == DEFAULT_MODEL else {}),
                        "upscale_model_id": Path(MODELS[model][1]).name if model else None,
                        "upscale_factor": 2 if model else None,
                        "output_profile": config.get("output_profile", "restoration")},

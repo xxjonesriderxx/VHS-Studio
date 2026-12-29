@@ -4,7 +4,7 @@ import shutil
 from urllib.parse import urlsplit
 from vhs_studio.i18n import translate
 from vhs_studio.data import archive_layout
-from vhs_studio.media.models import MODELS, STAGE, is_processed, is_upscaled, model_name
+from vhs_studio.media.models import DEFAULT_MODEL, FALLBACK_MODEL, MODELS, STAGE, is_processed, is_upscaled, model_name, upscale_stage
 
 
 def planned_transfers(cfg, job):
@@ -16,8 +16,8 @@ def planned_transfers(cfg, job):
     if job.get('replace') or cfg.get('deinterlace') and not is_processed(path.stem, job):
         rendered.append(('Deinterlaced', stem+' - Deinterlaced.mp4'))
     if cfg.get('upscale') and not is_upscaled(path.stem, job):
-        model = model_name(cfg)
-        rendered.append((model, f'{stem} - {model}.mp4'))
+        stage = upscale_stage(model_name(cfg))
+        rendered.append((stage, f'{stem} - {stage}.mp4'))
     transfers = []
     for index, (stage, name) in enumerate(rendered):
         top = index == len(rendered)-1
@@ -48,7 +48,8 @@ def components_text(language='de', cfg=None):
     if cfg and (cfg.get('replace') or cfg.get('deinterlace') and cfg.get('method') == 'QTGMC'):
         needed.add('qtgmc')
     if cfg and cfg.get('upscale'):
-        needed.add(MODELS[model_name(cfg)][0])
+        selection = model_name(cfg)
+        needed.add(MODELS[FALLBACK_MODEL if selection == DEFAULT_MODEL else selection][0])
     lines = [(translate(language, 'preflight.components_on_this_computer')), '']
     labels = {pack: model for model, (pack, _) in MODELS.items()}
     for pack in state.get('packs', []):
