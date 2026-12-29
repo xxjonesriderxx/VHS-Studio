@@ -1,4 +1,5 @@
 """VHS Studio processing engine."""
+import gc
 import hashlib
 import json
 import os
@@ -796,6 +797,9 @@ def process_job(cfg,job,logdir,db):
                 metadata = provenance(target,'Deinterlaced')
                 if use_qtgmc:
                     qtgmc(actual,target,info,profile,metadata=metadata,**({'clock':clock} if clock else {}))
+                    if cfg['archive']:
+                        # Cycles in the filter graph can keep the source open until collection.
+                        gc.collect()
                 else:
                     comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'')
                     if clock:

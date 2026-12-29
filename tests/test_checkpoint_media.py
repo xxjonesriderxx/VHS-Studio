@@ -1,5 +1,7 @@
 """Small synthetic media checks when the app-local Windows FFmpeg pack is installed."""
 from fractions import Fraction
+import gc
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ from unittest.mock import patch
 
 from vhs_studio.data import preferences
 from vhs_studio.media import checkpoints, engine
+from vhs_studio.runtime import runtime_components as runtime
 
 
 @unittest.skipUnless(os.name=='nt' and engine.FFMPEG.is_file(),'Install the local Windows media pack.')
@@ -28,10 +31,10 @@ class CheckpointMedia(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr.decode('utf8','replace'))
         return result.stdout
 
-    def restore(self, source, output):
-        output.mkdir()
-        cfg = dict(source=str(source.parent),output=str(output),notifications=False,archive=False,deinterlace=True,
-                   replace=False,upscale=False,ocr=False,method='BWDIF',output_profile='compatible',limit=None)
+    def restore(self, source, output, *, method='BWDIF', archive=False):
+        output.mkdir(exist_ok=True)
+        cfg = dict(source=str(source.parent),output=str(output),notifications=False,archive=archive,deinterlace=True,
+                   replace=False,upscale=False,ocr=False,method=method,output_profile='compatible',limit=None)
         job = dict(path=str(source),input=str(source),name=source.name,relative=source.name,
                    seconds=1,replace=False,action='Deinterlacing')
         preferences.write_json(output/'config.json',dict(cfg,jobs=[job]))
@@ -76,6 +79,22 @@ class CheckpointMedia(unittest.TestCase):
         target = self.restore(source,self.root/"restored #1 O'Connor ä")
         self.assertEqual(checkpoints.timing(target,engine.probe(target),engine.command,engine.FFPROBE,
                                             check=lambda:None),(Fraction(25),50))
+
+    @unittest.skipUnless(find_spec('vsdeinterlace') and runtime.component_root('qtgmc').is_dir(),
+                         'Install the local QTGMC pack and Python dependencies.')
+    def test_qtgmc_archive_releases_source_before_move(self):
+        source = self.root/'interlaced.mkv'
+        self.ffmpeg('-f','lavfi','-i','testsrc2=s=192x128:r=50:d=2',
+                    '-vf','tinterlace=mode=interleave_top,setfield=tff','-c:v','mpeg2video',
+                    '-flags:v','+ilme+ildct',source)
+        original_hash = engine.sha(source)
+        if gc.isenabled():
+            self.addCleanup(gc.enable)
+        gc.disable()
+        target = self.restore(source,self.root,method='QTGMC',archive=True)
+        self.assertTrue(target.is_file())
+        self.assertFalse(source.exists())
+        self.assertEqual(engine.sha(self.root/'_OriginalCuts'/source.name),original_hash)
 
     def test_pal_dvd_and_transport_stream_keep_the_audio_lead(self):
         for suffix, mux in [('vob','dvd'),('ts','mpegts')]:
