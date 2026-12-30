@@ -96,6 +96,24 @@ class CheckpointMedia(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertEqual(engine.sha(self.root/'_OriginalCuts'/source.name),original_hash)
 
+    @unittest.skipUnless(find_spec('vsdeinterlace') and runtime.component_root('qtgmc').is_dir(),
+                         'Install the local QTGMC pack and Python dependencies.')
+    def test_qtgmc_checkpoints_with_irregular_source_timestamps(self):
+        source = self.root/'interlaced.mkv'
+        self.addCleanup(gc.collect)
+        self.ffmpeg('-f','lavfi','-i','testsrc2=s=192x128:r=50:d=2',
+                    '-f','lavfi','-i','sine=r=48000:d=2',
+                    '-vf',r'tinterlace=mode=interleave_top,setfield=tff,setpts=PTS+gte(N\,49)',
+                    '-fps_mode','passthrough','-c:v','mpeg2video','-flags:v','+ilme+ildct',source)
+        info = engine.probe(source)
+        self.assertIsNone(checkpoints.timing(source,info,engine.command,engine.FFPROBE,
+                                            check=lambda:None))
+        target = self.restore(source,self.root/'restored',method='QTGMC')
+        restored = engine.probe(target)
+        self.assertEqual(checkpoints.timing(target,restored,engine.command,engine.FFPROBE,
+                                            check=lambda:None),(Fraction(50),100))
+        self.assertTrue(any(stream['codec_type']=='audio' for stream in restored['streams']))
+
     def test_pal_dvd_and_transport_stream_keep_the_audio_lead(self):
         for suffix, mux in [('vob','dvd'),('ts','mpegts')]:
             with self.subTest(suffix=suffix):

@@ -363,7 +363,7 @@ def run_encoder(args, seconds, label):
                     proc.kill()
                     proc.wait()
 
-def qtgmc(source, target, info, profile=None, metadata=None, *, clock=None):
+def qtgmc(source, target, info, profile=None, metadata=None, *, checkpoint=False, language='en'):
     native=runtime.activate_qtgmc()
     import vapoursynth as vs
     core = vs.core
@@ -393,7 +393,8 @@ def qtgmc(source, target, info, profile=None, metadata=None, *, clock=None):
     if "_Range" in props:
         colors.extend(["-color_range","tv" if props["_Range"]==vs.RANGE_LIMITED else "pc"])
     comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'') if metadata is not None else 'Deinterlacing: QTGMC (QTempGaussMC defaults)'
-    if clock and clip.format and clip.fps == clock[0]*2 and clip.num_frames == clock[1]*2:
+    # The Y4M render already uses VapourSynth's fixed output clock, independent of source PTS.
+    if checkpoint and clip.format and 0 < clip.fps <= 120 and clip.num_frames > 0:
         fmt = clip.format
         chroma = {(1,1):'420', (1,0):'422', (0,0):'444'}.get((fmt.subsampling_w,fmt.subsampling_h))
         if chroma and fmt.color_family == vs.YUV and fmt.sample_type == vs.INTEGER:
@@ -409,9 +410,9 @@ def qtgmc(source, target, info, profile=None, metadata=None, *, clock=None):
             segments.assemble(target, source, info, video_input_options(info),
                               mux_options(comment,metadata,faststart=False), probe)
             return
-    if clock:
+    if checkpoint:
         emit('warning', checkpoint_unavailable=True,
-             message=translate('en','run.resume_timing_unsupported'))
+             message=translate(language,'run.resume_format_unsupported'))
     args = list(map(str, [FFMPEG, "-n", "-nostdin", "-v", "warning", *checkpoints.video_delay(info),
             *video_input_options(info), "-f", "yuv4mpegpipe", "-i", "pipe:0", "-i", source,
             "-map", "0:v", "-map", "1:a?", "-vf", f"setsar={sar}", *colors,
@@ -728,10 +729,9 @@ def process_job(cfg,job,logdir,db):
             raise ValueError('Saved restoration uses a different source or renderer. Existing segments were preserved.')
         if not owner.exists():
             write_json(owner,recipe,durable=True)
-    def clock_for(video_source, video_info, *, decode_fallback=False):
+    def clock_for(video_source, video_info):
         if persistent is not None:
-            clock = checkpoints.timing(video_source,video_info,command,FFPROBE,check=check_cancel,
-                                       decode_fallback=decode_fallback)
+            clock = checkpoints.timing(video_source,video_info,command,FFPROBE,check=check_cancel)
             if clock is None:
                 emit('warning', checkpoint_unavailable=True,
                      message=translate(cfg.get('language','en'),'run.resume_timing_unsupported'))
@@ -793,14 +793,15 @@ def process_job(cfg,job,logdir,db):
             use_qtgmc = info["interlaced"] and method=="QTGMC"
             target = tmp/(stem+" - Deinterlaced.mp4")
             def render_deinterlacing():
-                clock = clock_for(actual,info,decode_fallback=use_qtgmc)
                 metadata = provenance(target,'Deinterlaced')
                 if use_qtgmc:
-                    qtgmc(actual,target,info,profile,metadata=metadata,**({'clock':clock} if clock else {}))
+                    qtgmc(actual,target,info,profile,metadata=metadata,checkpoint=persistent is not None,
+                          language=cfg.get('language','en'))
                     if cfg['archive']:
                         # Cycles in the filter graph can keep the source open until collection.
                         gc.collect()
                 else:
+                    clock = clock_for(actual,info)
                     comment=next((str(value) for key,value in info.get('format',{}).get('tags',{}).items() if key.casefold()=='comment'),'')
                     if clock:
                         checkpointed_conversion(actual,target,info,clock,profile,comment,metadata)
