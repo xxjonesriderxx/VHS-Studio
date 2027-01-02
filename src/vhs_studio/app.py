@@ -170,6 +170,9 @@ class Studio(ctk.CTk):
         self.next_job_refresh=0
         self.job_snapshots=JobSnapshotReader(lambda:job_observer.snapshot(self.observed_job_id))
         self.legacy_reader=JobSnapshotReader()
+        self.thumbnail_reader = JobSnapshotReader()
+        self.thumbnail_path = None
+        self.thumbnails = {}
         self.legacy_output=None
         self.legacy_text={}
         self.ocr_profile = self.saved_settings.get('ocr_profile')
@@ -325,22 +328,37 @@ class Studio(ctk.CTk):
 
         center = ctk.CTkFrame(self, fg_color='transparent')
         center.grid(row=1, column=1, sticky='nsew', padx=(16, 24))
-        center.grid_columnconfigure(0, weight=1)
+        center.grid_columnconfigure(1, weight=1)
         center.grid_rowconfigure(4, weight=1)
         self.queue_title = self.label(center, 'ui.your_recordings', 30)
         self.queue_title.configure(font=('Georgia', 30))
         self.queue_title.grid(row=0, column=0, sticky='w', pady=(8, 4))
-        self.label(center, 'ui.check_compare_watch_again', 14, MUTED).grid(row=1, column=0, sticky='w', pady=(0, 20))
+        subtitle = self.label(center, 'ui.check_compare_watch_again', 14, MUTED)
+        subtitle.grid(row=1, column=0, sticky='w', pady=(0, 20))
         tools = ctk.CTkFrame(center, fg_color='transparent')
-        tools.grid(row=2, column=0, sticky='ew', pady=(0, 12))
+        tools.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(0, 12))
         self.preview_button = ctk.CTkButton(tools, text=self.t('preview.try_a_short_excerpt'), width=144, height=36, fg_color=EDGE, command=self.show_preview)
         self.preview_button.pack(side='left', padx=(0, 8))
         self.plan_button = ctk.CTkButton(tools, text=self.t('ui.processing_plan'), width=104, height=36, fg_color='transparent', border_width=1, border_color=EDGE, command=self.show_preflight)
         self.plan_button.pack(side='left')
         self.jobs_button=ctk.CTkButton(tools, text=self.t('ui.jobs_2'), width=80, height=36, fg_color='transparent', command=self.show_jobs)
         self.jobs_button.pack(side='right')
+
+        def fit_header(event):
+            short = center.winfo_height() < 500
+            label_width = max(self.queue_title.winfo_reqwidth(), subtitle.winfo_reqwidth())
+            inline = short and center.winfo_width() >= label_width + tools.winfo_reqwidth() + 32
+            self.queue_title.grid_configure(pady=(0, 0) if short else (8, 4))
+            subtitle.grid_configure(pady=(0, 8 if inline else 0) if short else (0, 20))
+            if inline:
+                tools.grid(row=0, column=1, columnspan=1, rowspan=2, sticky='ew', padx=(24, 0), pady=(0, 8))
+            else:
+                tools.grid(row=2, column=0, columnspan=2, rowspan=1, sticky='ew', padx=0, pady=(0, 6 if short else 12))
+
+        center.bind('<Configure>', fit_header, add='+')
+        self.queue_title.bind('<Configure>', fit_header, add='+')
         self.job_bar=ctk.CTkFrame(center,fg_color=PANEL)
-        self.job_bar.grid(row=3,column=0,sticky='ew',pady=(0,8))
+        self.job_bar.grid(row=3,column=0,columnspan=2,sticky='ew',pady=(0,8))
         self.job_bar.grid_columnconfigure(1,weight=1)
         self.job_count=self.label(self.job_bar,'ui.jobs',12,MUTED)
         self.job_count.grid(row=0,column=0,padx=(12,8),pady=(8,4),sticky='w')
@@ -357,7 +375,7 @@ class Studio(ctk.CTk):
             segmented_button_selected_hover_color=EDGE,
             text_color=TEXT, corner_radius=8, height=360)
         self.tabs._segmented_button.configure(font=('Inter', 13), height=40, corner_radius=6, border_width=4, dynamic_resizing=False)
-        self.tabs.grid(row=4, column=0, sticky='nsew')
+        self.tabs.grid(row=4, column=0, columnspan=2, sticky='nsew')
         queue_tab = self.tabs.add(self.t('ui.files'))
         log_tab = self.tabs.add(self.t('ui.log'))
         stamps = self.tabs.add(self.t('ui.date_findings'))
@@ -376,10 +394,24 @@ class Studio(ctk.CTk):
         style.map('VHS.Treeview.Heading', background=[('pressed', SELECTED), ('active', EDGE)],
                   foreground=[('pressed', TEXT), ('active', TEXT)], relief=[('pressed', 'flat')])
         style.map('VHS.Treeview', background=[('selected', SELECTED)], foreground=[('selected', TEXT)])
-        self.tree = ttk.Treeview(queue_tab, columns=('name', 'length', 'action', 'status'), show='headings', style='VHS.Treeview', height=4)
-        for key, title, width in [('name', self.t('ui.recording'), 200), ('length', self.t('ui.duration'), 72), ('action', self.t('ui.processing'), 190), ('status', 'Status', 100)]:
+        style.configure('Files.VHS.Treeview', rowheight=74)
+        style.layout('Files.VHS.Treeview.Item', [('Treeitem.image', {'sticky': ''})])
+        self.tree = ttk.Treeview(queue_tab, columns=('name', 'length', 'action', 'status'),
+                                 show='tree headings', style='Files.VHS.Treeview', height=2)
+        self.tree.column('#0', width=120, minwidth=70, stretch=False)
+        for key, title, width in [('name', self.t('ui.recording'), 200), ('length', self.t('ui.duration'), 72), ('action', self.t('ui.processing'), 235), ('status', 'Status', 100)]:
             self.tree.heading(key, text=title, anchor='w')
-            self.tree.column(key, width=width, minwidth=235 if key == 'action' else 65, stretch=key in ('name', 'action'))
+            self.tree.column(key, width=width, minwidth={'name': 140, 'action': 165}.get(key, 65), stretch=key in ('name', 'action'))
+
+        self.compact_files = False
+        def fit_thumbnails(event):
+            compact = event.width < 670 or event.height < 174
+            if compact != self.compact_files:
+                self.compact_files = compact
+                style.configure('Files.VHS.Treeview', rowheight=42 if compact else 74)
+                self.tree.column('#0', width=70 if compact else 120)
+
+        self.tree.bind('<Configure>', fit_thumbnails)
         self.tree.grid(row=0, column=0, sticky='nsew')
         horizontal = ctk.CTkScrollbar(queue_tab, orientation='horizontal', command=self.tree.xview)
         horizontal.grid(row=1, column=0, sticky='ew')
@@ -960,6 +992,8 @@ class Studio(ctk.CTk):
         try:
             cfg = self.config()
             self.tree.delete(*self.tree.get_children())
+            self.thumbnails.clear()
+            self.thumbnail_path = None
             self.queue_title.configure(text=self.t('ui.your_recordings'))
             self.status.configure(text=self.t('ui.checking_recordings'))
             self.write(self.t('ui.checking_source') + cfg['source'])
@@ -1079,6 +1113,48 @@ class Studio(ctk.CTk):
             self.write(event['message'])
             self.tabs.set(self.t('ui.log'))
 
+    def poll_thumbnails(self):
+        from PIL import ImageTk
+        from vhs_studio.media import review_frames
+
+        result = self.thumbnail_reader.take()
+        if result is not None and self.thumbnail_path:
+            frame, _ = result
+            if frame is None:
+                self.thumbnails[self.thumbnail_path] = None
+            else:
+                full = ImageTk.PhotoImage(frame, master=self.tree)
+                frame.thumbnail((60, 34))
+                self.thumbnails[self.thumbnail_path] = (full, ImageTk.PhotoImage(frame, master=self.tree))
+            self.thumbnail_path = None
+            if len(self.thumbnails) > 64:
+                self.thumbnails.pop(next(iter(self.thumbnails)))
+
+        jobs = self.observed_view['jobs'] if self.observed_view else self.plan
+        if not jobs or not self.tree.winfo_ismapped() or not self.tree.exists('0'):
+            return
+        first, last = self.tree.yview()
+        for index in range(round(first * len(jobs)), round(last * len(jobs))):
+            job = jobs[index]
+            path = job.get('input') or job.get('path')
+            if not path:
+                continue
+            if path not in self.thumbnails:
+                if self.thumbnail_path is None:
+                    def read_frame(video=path, duration=job.get('seconds', 0)):
+                        second = min(30, float(duration) * .1)
+                        return review_frames.extract(video, second, size=(108, 62))
+
+                    if self.thumbnail_reader.request(read_frame):
+                        self.thumbnail_path = path
+                continue
+            images = self.thumbnails[path]
+            if images:
+                image = images[self.compact_files]
+                row = str(index)
+                if self.tree.item(row, 'image') != (str(image),):
+                    self.tree.item(row, image=image)
+
     def poll(self):
         self.poll_jobs()
         if self.proc:
@@ -1130,6 +1206,7 @@ class Studio(ctk.CTk):
         if time.monotonic()-self.last_stamps_refresh > 2 and self.tabs.get() == self.t('ui.date_findings'):
             self.last_stamps_refresh = time.monotonic()
             self.load_stamps(False)
+        self.poll_thumbnails()
         self.after(150, self.poll)
 
     def stop(self, *, closing=False):
@@ -1185,6 +1262,7 @@ class Studio(ctk.CTk):
     def destroy(self):
         if hasattr(self,'job_snapshots'):self.job_snapshots.close()
         if hasattr(self,'legacy_reader'):self.legacy_reader.close()
+        if hasattr(self,'thumbnail_reader'):self.thumbnail_reader.close()
         super().destroy()
 
     def close(self):

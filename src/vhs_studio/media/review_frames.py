@@ -33,10 +33,11 @@ def inspect(video):
     return dict(duration=duration, fps=stream.get('avg_frame_rate', 'unknown'))
 
 
-def extract(video, second):
+def extract(video, second, *, size=(1200, 800)):
     from PIL import Image
     # Apply source sample aspect ratio before fitting the display image.
-    filters = 'scale=trunc(iw*sar/2)*2:ih,setsar=1,scale=1200:800:force_original_aspect_ratio=decrease'
+    width, height = size
+    filters = f'scale=trunc(iw*sar/2)*2:ih,setsar=1,scale={width}:{height}:force_original_aspect_ratio=decrease'
     raw = run([tool('ffmpeg'), '-nostdin', '-v', 'error', '-ss', max(0, second), '-i', video,
                '-map', '0:v:0', '-frames:v', '1', '-vf', filters, '-an', '-f', 'image2pipe', '-vcodec', 'png', '-'])
     with Image.open(BytesIO(raw)) as image:

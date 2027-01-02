@@ -149,6 +149,54 @@ class JobObserverTests(unittest.TestCase):
         finally:
             dispose(ui)
 
+    def test_short_window_fits_the_tools_beside_the_title_when_there_is_room(self):
+        ui = app.Studio()
+        try:
+            ui.job_snapshots.close()
+            ui.queue_title.configure(text=ui.t('ui.background_job'))
+            ui.job_bar.grid()
+            ui.job_context.configure(text='Background job\nLocal destination')
+            ui.tree.insert('', 'end', iid='0', values=('Tape.mkv', '0:01:00', 'QTGMC', 'Ready'))
+            ui.tree.selection_set('0')
+            for size, inline in [('1200x665', True), ('980x620', False), ('1200x880', False)]:
+                ui.geometry(size)
+                ui.update()
+                title, button = ui.queue_title, ui.preview_button
+                if inline:
+                    self.assertGreater(button.winfo_rootx(), title.winfo_rootx() + title.winfo_width())
+                else:
+                    self.assertGreater(button.winfo_rooty(), title.winfo_rooty() + title.winfo_height())
+                self.assertEqual(ui.tree.yview(), (0., 1.))
+                self.assertEqual(ui.tree.selection(), ('0',))
+        finally:
+            dispose(ui)
+
+    def test_file_thumbnails_follow_the_recording_when_rows_are_reused(self):
+        from PIL import Image
+        ui = app.Studio()
+        ui.geometry('980x620')
+        try:
+            def plan(path):
+                ui.tree.delete(*ui.tree.get_children())
+                job = dict(input=path, name='Tape.mkv', seconds=60, action='QTGMC')
+                ui.handle_event(dict(event='plan', jobs=[job], errors=[]))
+                ui.sync_controls()
+                ui.tree.selection_set('0')
+
+            with patch('vhs_studio.media.review_frames.extract',
+                       side_effect=[Image.new('RGB', (82, 62)), OSError('unreadable')]) as extract:
+                plan('first/Tape.mkv')
+                self.wait(ui, lambda: ui.tree.item('0', 'image'))
+                extract.assert_called_once_with('first/Tape.mkv', 6, size=(108, 62))
+                self.assertEqual(ui.tree.selection(), ('0',))
+                plan('second/Tape.mkv')
+                self.wait(ui, lambda: 'second/Tape.mkv' in ui.thumbnails)
+                self.assertFalse(ui.tree.item('0', 'image'))
+                self.assertEqual(ui.tree.set('0', 'name'), 'Tape.mkv')
+                self.assertEqual(ui.tree.selection(), ('0',))
+        finally:
+            dispose(ui)
+
     def test_returning_to_own_job_keeps_selection_and_translates_saved_view(self):
         ui=app.Studio();ui.update()
         try:
