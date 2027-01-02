@@ -20,7 +20,7 @@ internal static class Launcher
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VHS Studio");
     private static readonly string Self = Assembly.GetExecutingAssembly().Location;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    private static string app, runtime, runtimeHash, requirementsHash, downloadUrl;
+    private static string app, runtime, runtimeHash, requirementsHash, downloadUrl, packages, appPython;
     private static long downloadSize;
     private static bool interactive;
     private static ProgressDialog progress;
@@ -97,8 +97,7 @@ internal static class Launcher
                 if (interactive) PrepareWithWindow(applyUpdate);
                 else Prepare(applyUpdate);
             }
-            string python = applyUpdate ? RuntimePython() : Path.Combine(app, ".venv", "Scripts", "python.exe");
-            return LaunchApp(python, args);
+            return LaunchApp(applyUpdate ? RuntimePython() : appPython, args);
         }
         catch (Exception ex)
         {
@@ -133,6 +132,8 @@ internal static class Launcher
             throw new InvalidDataException("Invalid embedded runtime lock.");
         app = Path.Combine(Root, "cache", version + "-" + BuildInfo.PayloadHash.Substring(0, 20), "app");
         runtime = Path.Combine(Root, "runtime", runtimeHash);
+        using (var key = new MemoryStream(Utf8.GetBytes(runtimeHash + requirementsHash)))
+            packages = Path.Combine(Root, "envs", Hash(key).Substring(0, 32));
     }
 
     private static string RuntimePython() { return Path.Combine(runtime, "python", "python.exe"); }
@@ -140,10 +141,35 @@ internal static class Launcher
     private static bool Ready(bool update)
     {
         if (!File.Exists(RuntimePython()) || !File.Exists(Path.Combine(app, "app.py"))) return false;
-        if (update) return true;
-        string marker = Path.Combine(app, ".bootstrap-ready");
-        return File.Exists(marker) && File.Exists(Path.Combine(app, ".venv", "Scripts", "python.exe")) &&
-            File.ReadAllText(marker).Trim() == requirementsHash;
+        if (update || UseEnvironment(packages)) return true;
+
+        // Older launchers installed under each payload. Keep those paths intact for running workers.
+        string[] releases = Directory.GetDirectories(Path.Combine(Root, "cache"));
+        Array.Sort(releases, StringComparer.Ordinal);
+        for (int i = releases.Length - 1; i >= 0; i--)
+            if (Regex.IsMatch(Path.GetFileName(releases[i]), @"^\d{4}-\d{2}-\d{2}(-\d+)?-[0-9a-f]{20}$") &&
+                UseEnvironment(Path.Combine(releases[i], "app"))) return true;
+        return false;
+    }
+
+    private static bool UseEnvironment(string folder)
+    {
+        string marker = Path.Combine(folder, ".bootstrap-ready");
+        string env = Path.Combine(folder, ".venv");
+        string python = Path.Combine(env, "Scripts", "python.exe");
+        try
+        {
+            if (!File.Exists(marker) || File.ReadAllText(marker).Trim() != requirementsHash ||
+                !File.Exists(python) || !Directory.Exists(Path.Combine(env, "Lib", "site-packages"))) return false;
+            string[] config = File.ReadAllLines(Path.Combine(env, "pyvenv.cfg"));
+            string home = "home = " + Path.GetDirectoryName(RuntimePython());
+            if (!Array.Exists(config, line => String.Equals(line, home, StringComparison.OrdinalIgnoreCase)) ||
+                !Array.Exists(config, line => line == "include-system-site-packages = false")) return false;
+            appPython = python;
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static void Diagnostic(string text)
@@ -494,7 +520,11 @@ internal static class Launcher
 
     private static void RunSetup()
     {
+        // A venv contains absolute paths. Build at its final location, never on top of a failed setup.
+        if (Directory.Exists(packages) && Environment.GetEnvironmentVariable("VHS_STUDIO_OFFLINE") != "1")
+            Directory.Move(packages, packages + ".incomplete-" + Guid.NewGuid().ToString("N"));
         var info = StartInfo(RuntimePython(), new string[] { "-I", Path.Combine(app, "app.py"), "--bootstrap-setup" });
+        info.EnvironmentVariables["VHS_STUDIO_PACKAGE_DIR"] = packages;
         info.WorkingDirectory = app;
         info.RedirectStandardOutput = true;
         info.RedirectStandardError = true;

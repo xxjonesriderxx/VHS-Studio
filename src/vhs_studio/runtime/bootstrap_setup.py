@@ -16,9 +16,10 @@ def main():
     checksum=hashlib.sha256(requirements.read_bytes()).hexdigest()
     if checksum!=lock['requirements_sha256']:
         raise ValueError('The original dependency lock was changed. Download VHS Studio again.')
-    env=root/'.venv'
+    packages=Path(os.environ.get('VHS_STUDIO_PACKAGE_DIR',root))
+    env=packages/'.venv'
     interpreter=env/'Scripts/python.exe'
-    marker=root/'.bootstrap-ready'
+    marker=packages/'.bootstrap-ready'
     if marker.is_file() and marker.read_text('ascii').strip()==checksum and interpreter.is_file():
         return
     if os.environ.get('VHS_STUDIO_OFFLINE')=='1':

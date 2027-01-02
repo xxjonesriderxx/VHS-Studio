@@ -95,6 +95,13 @@ subdirectories inside the payload. The launcher validates extraction paths and
 creates their parent directories before writing files. It starts the root entry
 point for GUI, workers, dependency setup, CLI and MCP.
 
+The launcher keeps application code in a separate cache for each build. It
+shares a private environment under `%LOCALAPPDATA%\VHS Studio\envs` across
+builds with the same Python archive and requirements digests. It can also
+reuse a matching environment in an older build's cache in place. Keep that
+cache while it is in use. A changed Python archive or package lock gets a
+separate environment so active workers can finish with their original packages.
+
 With the source launcher, a registered restoration can keep using its original
 versioned payload and job directory while the GUI updates. The new GUI observes
 the same job ID. Leave those payloads and shared job data readable by both
